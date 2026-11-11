@@ -1,0 +1,98 @@
+# Motion
+
+Motion is small, fast, and never decorative enough to delay reading. One token
+file is authoritative: `apps/mobile/lib/app/theme/motion.dart`. Widgets must not
+invent durations. The CLI has no motion contract beyond the loading spinner.
+
+## Tokens
+
+| Token | Value | Use |
+|---|---|---|
+| `MotionTokens.press` | 200 ms | Press feedback on cards and buttons; copy icon swap |
+| `MotionTokens.fade` | 250 ms | Small fades, settings route, reverse transitions |
+| `MotionTokens.enter` | 350 ms | Quote route enter, content crossfade on "Another" |
+| `MotionTokens.quote` | 450 ms | Quote text entrance |
+| `MotionTokens.slow` | 500 ms | Reserved for longer editorial reveals; no current call site |
+
+| Curve | Value | Use |
+|---|---|---|
+| `MotionCurves.standard` | `Curves.easeInOut` | Press scale, general state changes |
+| `MotionCurves.enter` | `Curves.easeOutCubic` | Entrances, stagger slots |
+| `MotionCurves.exit` | `Curves.easeInCubic` | Reverse route transitions |
+
+`StaggerReveal` runs a single controller of `quote + fade` = **700 ms** and
+slices it into intervals; it does not use `slow`.
+
+## Per-interaction
+
+| Interaction | Primitive | Duration | Motion |
+|---|---|---|---|
+| Home → Quote | `PageRouteBuilder` | 350 ms in, 250 ms out | Fade + slide up from `Offset(0, 0.035)` |
+| Home → Settings | `PageRouteBuilder` | 250 ms both ways | Fade + slide up from `Offset(0, 0.03)` |
+| Unknown route → Home | `PageRouteBuilder` | 250 ms | Fade, no slide |
+| Mood card press | `AnimatedScale` | 200 ms, standard | Scale `1 → 0.97`, released on tap up/cancel; `selectionClick` haptic |
+| Copy icon confirmation | `AnimatedSwitcher` + `ScaleTransition` | 200 ms | Copy icon scales out, check icon scales in; tooltip changes to "Copied" |
+| "Another" / "Try again" content swap | `AnimatedSwitcher` | 350 ms, enter/out curves | Crossfade with expand-stack layout; old view stays until new fades in |
+| Quote entrance | `StaggerReveal` | 700 ms controller | Fade + slide from `Offset(0, 0.12)` per slot |
+| Inline refresh indicator | `MoodLoop` | 2400 ms repeat | Three arcs + pulsing dot, 16 px in the top bar |
+| First load | `MoodLoop` | 2400 ms repeat | 76 px loader above the mood's loading copy |
+| Copy confirmation reset | `Timer` | 1600 ms | UI state timer, not a motion token |
+
+## Entrance sequence
+
+`StaggerReveal` splits its 700 ms controller into overlapping intervals. Slot
+index is `startIndex + childIndex`:
+
+| Slot | Content | Interval | Normalized |
+|---|---|---|---|
+| 0 | Quote text | 0.00 – 0.64 | 0–448 ms |
+| 1 | Attribution (author, work, cached badge) | 0.36 – 0.79 | 252–553 ms |
+| 2 | Actions footer | 0.64 – 0.95 | 448–665 ms |
+
+The footer is a second `StaggerReveal` with `startIndex: 2`, so it starts after
+the quote has largely landed. Each slot fades 0→1 and slides 12 % of its height
+into place on `easeOutCubic`. Nothing is delayed by more than ~450 ms, and the
+fetch starts in `initState` — entrance runs over already-arrived data, or over
+the loader when it has not.
+
+## Reduced motion
+
+Detection: `context.disablesAnimations` (`MediaQuery.disableAnimations`) and
+`context.accessibleNavigation`; `prefersReducedMotion` is either. Duration
+collapse applies to both flags where noted.
+
+| Element | Reduced-motion behavior |
+|---|---|
+| Route transitions | Transition duration forced to `Duration.zero`; `transitionsBuilder` returns the child directly |
+| Mood card press | `motionDuration` returns zero → instant scale, no visible press animation |
+| Content swap / icon swap | `AnimatedSwitcher` duration zero |
+| `StaggerReveal` | Controller jumps to `1` (also on first build when `animate == false`); children render in place |
+| `MoodLoop` | Animation controller is disposed and never created; a static frame is painted; `pumpAndSettle` no longer hangs |
+| Copy confirmation | Text/tooltip state still changes; the 1600 ms reset is unchanged (it is feedback, not decoration) |
+
+Because the loader stops entirely, a widget test can assert the absence of an
+`AnimatedBuilder` inside `MoodLoop` and settle the tree.
+
+## Performance constraints
+
+- No blur, no `BackdropFilter`, no large shadow layers. The only custom paint is
+  three stroked arcs and one circle in `MoodLoop`.
+- Animate transform and opacity only (`ScaleTransition`, `SlideTransition`,
+  `FadeTransition`, `AnimatedScale`).
+- No animation package; all primitives ship with Flutter.
+- No image or video assets; text and vectors only.
+- Animations never gate I/O: the API call is issued immediately, the spinner is
+  cosmetic, and a stale-response guard (`_requestId`) drops late results.
+- Timers and controllers are cancelled/disposed (`_copyTimer`, `MoodLoop`
+  controller, `StaggerReveal` controller) to avoid post-dispose setState.
+
+## CLI
+
+- Spinner frames are a local braille set (`⣾⣽⣻⢿⡿⣟⣯⣷`) ticked every 100 ms in `internal/ui/spinner.go`
+  on a dedicated goroutine; the stop function is idempotent and synchronous.
+- Spinner appears only when stdout is a TTY, `NO_COLOR` is unset, `TERM` is not
+  `dumb`, and neither `--plain` nor `--no-spinner` is set.
+- It is started before the fetch and stopped the instant it returns; no redraw
+  work outlives the request.
+
+Related: [design-system.md](design-system.md).

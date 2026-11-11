@@ -1,0 +1,4 @@
+/whatever
+*.db
+*.db-wal
+*.db-shm

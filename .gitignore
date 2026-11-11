@@ -1,0 +1,34 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+apps/cli/whatever
+apps/cli/*.db
+apps/cli/*.db-*
+apps/cli/coverage.out
+
+# Flutter / Dart
+apps/mobile/.dart_tool/
+apps/mobile/.packages
+apps/mobile/build/
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+apps/mobile/.flutter-plugins-dependencies
+apps/mobile/android/.gradle/
+apps/mobile/android/local.properties
+apps/mobile/android/key.properties
+apps/mobile/android/app/debug/
+apps/mobile/android/app/profile/
+apps/mobile/android/app/release/
+apps/mobile/ios/Pods/
+apps/mobile/**/*.iml
+
+# IDE
+.idea/
+.vscode/
+
+# secrets
+*.env
+!*.env.example
+**/config.toml
