@@ -5,12 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../app/routes.dart';
 import '../../../app/theme/colors.dart';
 import '../../../app/theme/motion.dart';
 import '../../../app/theme/typography.dart';
-import '../../../app/routes.dart';
 import '../../../core/design_system/app_button.dart';
 import '../../../core/design_system/cached_badge.dart';
+import '../../../core/design_system/hairline_divider.dart';
 import '../../../core/design_system/icon_action_button.dart';
 import '../../../core/design_system/mood_loop.dart';
 import '../../../core/design_system/stagger_reveal.dart';
@@ -19,6 +20,8 @@ import '../application/quote_outcome.dart';
 import '../application/quote_providers.dart';
 import '../domain/quote.dart';
 import '../domain/quote_failure.dart';
+import '../domain/translation.dart';
+import '../domain/translation_language.dart';
 
 /// One quote screen for every mood, themed by the mood palette.
 class QuoteScreen extends ConsumerStatefulWidget {
@@ -35,6 +38,7 @@ class _QuoteScreenState extends ConsumerState<QuoteScreen> {
   bool _refreshing = true;
   bool _copied = false;
   int _requestId = 0;
+  TranslationLanguage? _language;
   Timer? _copyTimer;
 
   @override
@@ -51,13 +55,27 @@ class _QuoteScreenState extends ConsumerState<QuoteScreen> {
 
   Future<void> _run() async {
     final requestId = ++_requestId;
-    final outcome = await ref.read(quoteServiceProvider).next(widget.mood);
+    final service = ref.read(quoteServiceProvider);
+    final outcome = await service.next(widget.mood);
     if (!mounted || requestId != _requestId) return;
     setState(() {
       _outcome = outcome;
       _refreshing = false;
       _copied = false;
     });
+    if (outcome is! QuoteShown) return;
+    _language ??= await service.targetLanguage();
+    if (!mounted || requestId != _requestId) return;
+    await _resolveTranslation(requestId, outcome);
+  }
+
+  /// Second phase: the original is already on screen, the translation grows
+  /// in when it arrives (CONTRACTS §12.1).
+  Future<void> _resolveTranslation(int requestId, QuoteOutcome outcome) async {
+    final resolved =
+        await ref.read(quoteServiceProvider).resolveTranslation(outcome);
+    if (!mounted || requestId != _requestId) return;
+    setState(() => _outcome = resolved);
   }
 
   Future<void> _another() async {
@@ -75,8 +93,36 @@ class _QuoteScreenState extends ConsumerState<QuoteScreen> {
     await _run();
   }
 
-  Future<void> _copy(Quote quote) async {
-    await Clipboard.setData(ClipboardData(text: quote.shareText));
+  /// Language changed while a quote is displayed: drop the translation in the
+  /// old language and resolve again, never showing a stale language.
+  void _onLanguageChanged(
+    AsyncValue<TranslationLanguage>? previous,
+    AsyncValue<TranslationLanguage> next,
+  ) {
+    final language = next.value;
+    if (language == null) return;
+    if (previous == null) {
+      _language = language;
+      return;
+    }
+    if (_language == language) return;
+    _language = language;
+
+    final current = _outcome;
+    if (_refreshing || current is! QuoteShown) return;
+    if (current.translation?.targetLanguage == language.code) return;
+
+    final requestId = ++_requestId;
+    final pending = current.asPending();
+    setState(() {
+      _outcome = pending;
+      _copied = false;
+    });
+    unawaited(_resolveTranslation(requestId, pending));
+  }
+
+  Future<void> _copy(QuoteShown shown) async {
+    await Clipboard.setData(ClipboardData(text: shown.shareText));
     if (!mounted) return;
     HapticFeedback.selectionClick();
     _copyTimer?.cancel();
@@ -86,9 +132,9 @@ class _QuoteScreenState extends ConsumerState<QuoteScreen> {
     });
   }
 
-  Future<void> _share(Quote quote) async {
+  Future<void> _share(QuoteShown shown) async {
     try {
-      await SharePlus.instance.share(ShareParams(text: quote.shareText));
+      await SharePlus.instance.share(ShareParams(text: shown.shareText));
     } on Object {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -99,6 +145,11 @@ class _QuoteScreenState extends ConsumerState<QuoteScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<TranslationLanguage>>(
+      targetLanguageProvider,
+      _onLanguageChanged,
+    );
+
     final palette = moodPaletteFor(widget.mood.id);
     return Scaffold(
       backgroundColor: palette.background,
@@ -147,28 +198,15 @@ class _QuoteScreenState extends ConsumerState<QuoteScreen> {
       );
     }
     switch (outcome) {
-      case QuoteFetched(:final quote):
+      case QuoteShown():
         return _QuoteView(
-          key: ValueKey<String>('quote-${quote.id}'),
-          quote: quote,
+          key: ValueKey<String>('quote-${outcome.quote.id}'),
+          shown: outcome,
           palette: palette,
-          cached: false,
           copied: _copied,
           refreshing: _refreshing,
-          onCopy: () => _copy(quote),
-          onShare: () => _share(quote),
-          onAnother: _another,
-        );
-      case QuoteFromCache(:final quote):
-        return _QuoteView(
-          key: ValueKey<String>('quote-${quote.id}'),
-          quote: quote,
-          palette: palette,
-          cached: true,
-          copied: _copied,
-          refreshing: _refreshing,
-          onCopy: () => _copy(quote),
-          onShare: () => _share(quote),
+          onCopy: () => _copy(outcome),
+          onShare: () => _share(outcome),
           onAnother: _another,
         );
       case QuoteUnavailable(:final failure):
@@ -261,9 +299,8 @@ class _LoadingView extends StatelessWidget {
 
 class _QuoteView extends StatelessWidget {
   const _QuoteView({
-    required this.quote,
+    required this.shown,
     required this.palette,
-    required this.cached,
     required this.copied,
     required this.refreshing,
     required this.onCopy,
@@ -272,9 +309,8 @@ class _QuoteView extends StatelessWidget {
     super.key,
   });
 
-  final Quote quote;
+  final QuoteShown shown;
   final MoodPalette palette;
-  final bool cached;
   final bool copied;
   final bool refreshing;
   final VoidCallback onCopy;
@@ -283,6 +319,8 @@ class _QuoteView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final quote = shown.quote;
+    final translation = shown.translation;
     final width = MediaQuery.sizeOf(context).width;
     final quoteSize = width < 380 ? 28.0 : 32.0;
 
@@ -291,22 +329,36 @@ class _QuoteView extends StatelessWidget {
       children: <Widget>[
         Expanded(
           child: SingleChildScrollView(
-            child: StaggerReveal(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  quote.content,
-                  style: AppType.serif(
-                    size: quoteSize,
-                    weight: 500,
-                    height: 1.28,
-                    letterSpacing: -0.5,
-                    color: palette.ink,
+                StaggerReveal(
+                  children: <Widget>[
+                    Text(
+                      quote.content,
+                      style: AppType.serif(
+                        size: quoteSize,
+                        weight: 500,
+                        height: 1.35,
+                        letterSpacing: -0.5,
+                        color: palette.ink,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 22),
+                      child: _Attribution(quote: quote, palette: palette),
+                    ),
+                  ],
+                ),
+                _TranslationReveal(
+                  translation: translation,
+                  palette: palette,
+                ),
+                if (quote.source == QuoteSource.cache)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 22),
+                    child: CachedBadge(color: palette.accent),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 26),
-                  child: _Attribution(quote: quote, palette: palette),
-                ),
               ],
             ),
           ),
@@ -315,9 +367,13 @@ class _QuoteView extends StatelessWidget {
         StaggerReveal(
           startIndex: 2,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                IconActionButton(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final scaledLabel =
+                    MediaQuery.textScalerOf(context).scale(14);
+                final stacked =
+                    constraints.maxWidth < 310 || scaledLabel >= 18;
+                final copyButton = IconActionButton(
                   icon: AnimatedSwitcher(
                     duration: context.motionDuration(MotionTokens.press),
                     transitionBuilder: (child, animation) =>
@@ -331,23 +387,48 @@ class _QuoteView extends StatelessWidget {
                   color: copied ? palette.accent : palette.ink,
                   hairline: palette.hairline,
                   onPressed: onCopy,
-                ),
-                const SizedBox(width: 10),
-                IconActionButton(
+                );
+                final shareButton = IconActionButton(
                   icon: const Icon(Icons.ios_share_rounded),
                   tooltip: 'Share quote',
                   color: palette.ink,
                   hairline: palette.hairline,
                   onPressed: onShare,
-                ),
-                const Spacer(),
-                AppButton(
+                );
+                final anotherButton = AppButton(
                   label: 'Another',
                   icon: Icons.refresh_rounded,
                   onPressed: refreshing ? null : onAnother,
                   palette: palette,
-                ),
-              ],
+                );
+
+                if (stacked) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          copyButton,
+                          const SizedBox(width: 10),
+                          shareButton,
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      anotherButton,
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: <Widget>[
+                    copyButton,
+                    const SizedBox(width: 10),
+                    shareButton,
+                    const Spacer(),
+                    anotherButton,
+                  ],
+                );
+              },
             ),
           ],
         ),
@@ -365,44 +446,86 @@ class _Attribution extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Container(width: 26, height: 1, color: palette.accent),
-            const SizedBox(width: 12),
-            Flexible(
-              child: Text(
-                quote.authorLabel,
-                style: AppType.sans(
-                  size: 13,
-                  weight: 600,
-                  letterSpacing: 0.4,
-                  color: palette.ink,
-                ),
-              ),
-            ),
-          ],
+        Text(
+          '— ${quote.authorLabel}',
+          textAlign: TextAlign.right,
+          style: AppType.sans(
+            size: 13,
+            weight: 600,
+            letterSpacing: 0.4,
+            color: palette.ink,
+          ),
         ),
         if (quote.work != null) ...<Widget>[
           const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.only(left: 38),
-            child: Text(
-              quote.work!,
-              style: AppType.serif(
-                size: 14,
-                height: 1.3,
-                color: palette.muted,
-              ).copyWith(fontStyle: FontStyle.italic),
-            ),
+          Text(
+            quote.work!,
+            textAlign: TextAlign.right,
+            style: AppType.serif(
+              size: 14,
+              height: 1.3,
+              color: palette.muted,
+            ).copyWith(fontStyle: FontStyle.italic),
           ),
         ],
-        if (quote.source == QuoteSource.cache) ...<Widget>[
-          const SizedBox(height: 18),
-          CachedBadge(color: palette.accent),
-        ],
       ],
+    );
+  }
+}
+
+/// Translation is additive content: no label, no reserved space, nothing at
+/// all when absent. It fades in and the page grows beneath the original.
+class _TranslationReveal extends StatelessWidget {
+  const _TranslationReveal({required this.translation, required this.palette});
+
+  final Translation? translation;
+  final MoodPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = context.motionDuration(MotionTokens.fade);
+    final current = translation;
+
+    return AnimatedSize(
+      duration: duration,
+      curve: MotionCurves.enter,
+      alignment: Alignment.topCenter,
+      child: AnimatedSwitcher(
+        duration: duration,
+        switchInCurve: MotionCurves.enter,
+        switchOutCurve: MotionCurves.exit,
+        child: current == null
+            ? const SizedBox.shrink(
+                key: ValueKey<String>('translation-none'),
+              )
+            : Padding(
+                key: ValueKey<String>(
+                  'translation-${current.quoteId}-${current.targetLanguage}',
+                ),
+                padding: const EdgeInsets.only(top: 26),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    HairlineDivider(
+                      color: palette.muted.withValues(alpha: 0.28),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      current.content,
+                      style: AppType.serif(
+                        size: 19,
+                        weight: 400,
+                        height: 1.55,
+                        letterSpacing: -0.15,
+                        color: palette.muted,
+                      ).copyWith(fontStyle: FontStyle.italic),
+                    ),
+                  ],
+                ),
+              ),
+      ),
     );
   }
 }

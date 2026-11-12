@@ -109,19 +109,133 @@ CREATE INDEX IF NOT EXISTS idx_quotes_last_seen_at ON quotes(last_seen_at);
 `source` in the table records where the row came from originally (`api_ninjas`).
 `source = cache` is a presentation-time value.
 
-## 8. Configuration
+## 8. Configuration and credentials
 
-CLI: `WHATEVER_API_KEY` env wins; else `$XDG_CONFIG_HOME/whatever/config.toml`
-(default `~/.config/whatever/config.toml`, mode `0600`). `whatever config set-key`
-writes that file. DB: `$XDG_DATA_HOME/whatever/whatever.db`
-(default `~/.local/share/whatever/whatever.db`).
+Both credentials are user-provided. No key is ever committed, bundled, logged, or
+echoed back in full.
 
-Mobile: API key in `flutter_secure_storage` under key `api_ninjas_api_key`, edited
-from Settings. No key in source, build config, or logs. Never log the key.
+CLI: env wins over keyring, keyring wins over file.
+
+| Value | Env | Keyring user | File field (`config.toml`, 0600) |
+|---|---|---|---|
+| API Ninjas key | `WHATEVER_API_KEY` | `api_ninjas` | `api_key` |
+| Azure Translator key | `WHATEVER_AZURE_KEY` | `azure_translator` | `azure_key` |
+| Azure region | `WHATEVER_AZURE_REGION` | — (not a secret) | `azure_region` |
+| Quote translation language | `WHATEVER_TRANSLATION_LANGUAGE` | — (not a secret) | `translation_language` |
+
+Keyring = OS Secret Service (service `whatever`). When the keyring is unavailable
+(no session bus, headless, CI), keys fall back to the same 0600 file. Region and
+language are not secrets; they always live in the file so they survive without a
+session bus. `whatever config show` prints set/unset state and the effective
+storage backend, never a value.
+
+Mobile: `flutter_secure_storage` keys `api_ninjas_api_key`, `azure_translator_key`,
+`azure_translator_region`, `quote_target_language`. Settings never renders a stored
+key; the field stays empty with a `Saved` hint.
 
 ## 9. Presentation rules
 
-- Cached quote shows an explicit `OFFLINE` / cached marker.
-- Copy/share act on quote text + author only.
+- Content first. No "ORIGINAL QUOTE / TRANSLATED QUOTE", no language labels,
+  no source labels, no category footer on the result view.
+- Original is the dominant block (editorial serif on mobile, full width/wrapped
+  on CLI). Translation follows as a smaller, muted continuation below a hairline.
+- Author appears once, attached to the original.
+- Cached state keeps one quiet marker (`offline · cached`). Nothing else.
+- Copy and share include both versions when a translation is shown:
+  `"content"\n\n— author\n\n translated`. Copy stays predictable: no language tags.
 - "Another" keeps the active mood.
-- No API call is delayed for animation.
+- No API call is delayed for animation. Original content renders before the
+  translation resolves.
+- Translation failure changes nothing about the original quote; no error banner.
+
+## 10. Translation domain
+
+`source_language` is always `en` (API Ninjas). Translating is additive; original
+content is never replaced.
+
+```text
+quote_translations
+├── id                TEXT PK (UUID v4)
+├── quote_id          TEXT NOT NULL  -> quotes.id
+├── target_language   TEXT NOT NULL  (Azure code, e.g. `id`)
+├── translated_content TEXT NOT NULL
+├── provider          TEXT NOT NULL  ('azure')
+├── translated_at     TEXT NOT NULL
+└── updated_at        TEXT NOT NULL
+```
+
+```sql
+CREATE TABLE IF NOT EXISTS quote_translations (
+  id                 TEXT PRIMARY KEY,
+  quote_id           TEXT NOT NULL,
+  target_language    TEXT NOT NULL,
+  translated_content TEXT NOT NULL,
+  provider           TEXT NOT NULL,
+  translated_at      TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_translations_quote_language
+  ON quote_translations(quote_id, target_language);
+```
+
+Quote identity is stable: a re-fetched quote dedupes on `content_hash` and keeps
+its original `id`, so translations stay attached. No foreign key cascade: cached
+quotes are never deleted in the MVP.
+
+### Supported translation languages (Azure `to` codes)
+
+`id` (default), `en`, `ms`, `zh-Hans`, `ja`, `ko`, `hi`, `ar`, `th`, `vi`, `es`,
+`pt`, `fr`, `de`, `it`, `nl`, `pl`, `ru`, `tr`, `uk`.
+
+The registry is a closed list: unknown codes are rejected before any request, and
+an Azure `400` on the language is surfaced as `unsupportedLanguage`.
+
+## 11. Translation request
+
+```http
+POST https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from=en&to={code}
+Ocp-Apim-Subscription-Key: {key}
+Ocp-Apim-Subscription-Region: {region}   # omitted when region is empty (global resource)
+Content-Type: application/json; charset=UTF-8
+```
+
+Body `[{"Text": "<quote content>"}]`. Response `[{"translations":[{"text":"…","to":"id"}]}]`.
+Take `[0].translations[0].text`, trim, reject empty.
+
+Timeout 8 s. No retries. One quote per request.
+
+Failure kinds (both platforms): `notConfigured`, `invalidCredentials`,
+`unsupportedLanguage`, `rateLimited`, `network`, `invalidPayload`. User-facing
+copy stays generic and calm; specifics go to diagnostics only.
+
+`403` counts as `invalidCredentials` (Azure uses it for exhausted trial quota).
+`408`, `5xx`, timeouts and transport errors collapse to `network`.
+
+## 12. Translation resolution
+
+1. Original quote resolved first (fresh or cache) and rendered.
+2. Look up `(quote_id, target_language)` in `quote_translations`.
+3. Hit → present it. No network call.
+4. Miss → if credentials present, translate, then upsert on
+   `(quote_id, target_language)`; present on success.
+5. Failure or missing credentials → original only, no cache write, no retry
+   (the UI may retry implicitly on the next quote / next language change).
+6. Changing the translation language re-resolves for the new code and never
+   displays a translation in a different language.
+7. Target language `en` equals the source language: no request, no row, the
+   original is the whole answer.
+
+Applies unchanged to cached quotes. `--offline` (CLI) and a dead network
+(mobile) still read translations from cache; they never call Azure and never
+block the original.
+
+## 13. UI state contract
+
+`Application language: English` is fixed and shown read-only in Settings.
+`Quote Translation Language` controls quote content only, default `id`.
+
+Mobile quote screen states: loading → original (translation pending) → translation
+revealed with a fade; cached original labelled; translation failure leaves the
+original untouched. Settings sections: Application, Quote Preferences,
+API Configuration.
+

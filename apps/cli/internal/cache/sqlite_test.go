@@ -40,7 +40,7 @@ func TestSaveAndRandom(t *testing.T) {
 	ctx := context.Background()
 	q := sample("Be kind.", "Life", "FREEDOM")
 
-	if err := s.Save(ctx, q); err != nil {
+	if _, err := s.Save(ctx, q); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	got, err := s.Random(ctx, nil)
@@ -68,7 +68,8 @@ func TestSaveDedupesByHash(t *testing.T) {
 
 	first := sample("Be  kind.")
 	first.LastSeenAt = time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if err := s.Save(ctx, first); err != nil {
+	firstID, err := s.Save(ctx, first)
+	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -76,8 +77,12 @@ func TestSaveDedupesByHash(t *testing.T) {
 	if second.ID == first.ID {
 		t.Fatal("test setup: ids must differ")
 	}
-	if err := s.Save(ctx, second); err != nil {
+	secondID, err := s.Save(ctx, second)
+	if err != nil {
 		t.Fatalf("Save: %v", err)
+	}
+	if firstID != first.ID || secondID != first.ID {
+		t.Errorf("Save ids = %s, %s, want %s for both", firstID, secondID, first.ID)
 	}
 
 	var count int
@@ -103,10 +108,10 @@ func TestSaveDedupesByHash(t *testing.T) {
 func TestRandomCategoryFilter(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.Save(ctx, sample("Life quote", "life")); err != nil {
+	if _, err := s.Save(ctx, sample("Life quote", "life")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Save(ctx, sample("Freedom quote", "freedom", "nature")); err != nil {
+	if _, err := s.Save(ctx, sample("Freedom quote", "freedom", "nature")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,7 +139,7 @@ func TestTouch(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	q := sample("Touch me", "life")
-	if err := s.Save(ctx, q); err != nil {
+	if _, err := s.Save(ctx, q); err != nil {
 		t.Fatal(err)
 	}
 

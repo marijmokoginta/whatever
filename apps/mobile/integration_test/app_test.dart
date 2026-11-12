@@ -13,7 +13,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          apiKeyStoreProvider.overrideWithValue(InMemoryKeyStore()),
+          credentialStoreProvider.overrideWithValue(InMemoryCredentialStore()),
           quoteCacheProvider.overrideWithValue(InMemoryQuoteCache()),
         ],
         child: const WhateverApp(),

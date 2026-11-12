@@ -34,6 +34,7 @@ slices it into intervals; it does not use `slow`.
 | Copy icon confirmation | `AnimatedSwitcher` + `ScaleTransition` | 200 ms | Copy icon scales out, check icon scales in; tooltip changes to "Copied" |
 | "Another" / "Try again" content swap | `AnimatedSwitcher` | 350 ms, enter/out curves | Crossfade with expand-stack layout; old view stays until new fades in |
 | Quote entrance | `StaggerReveal` | 700 ms controller | Fade + slide from `Offset(0, 0.12)` per slot |
+| Translation reveal | `AnimatedSize` + `AnimatedSwitcher` | 250 ms (`MotionTokens.fade`) | Fade in under a hairline; container height grows from `topCenter` so the original does not move |
 | Inline refresh indicator | `MoodLoop` | 2400 ms repeat | Three arcs + pulsing dot, 16 px in the top bar |
 | First load | `MoodLoop` | 2400 ms repeat | 76 px loader above the mood's loading copy |
 | Copy confirmation reset | `Timer` | 1600 ms | UI state timer, not a motion token |
@@ -46,7 +47,7 @@ index is `startIndex + childIndex`:
 | Slot | Content | Interval | Normalized |
 |---|---|---|---|
 | 0 | Quote text | 0.00 – 0.64 | 0–448 ms |
-| 1 | Attribution (author, work, cached badge) | 0.36 – 0.79 | 252–553 ms |
+| 1 | Attribution (author, work) | 0.36 – 0.79 | 252–553 ms |
 | 2 | Actions footer | 0.64 – 0.95 | 448–665 ms |
 
 The footer is a second `StaggerReveal` with `startIndex: 2`, so it starts after
@@ -54,6 +55,32 @@ the quote has largely landed. Each slot fades 0→1 and slides 12 % of its heigh
 into place on `easeOutCubic`. Nothing is delayed by more than ~450 ms, and the
 fetch starts in `initState` — entrance runs over already-arrived data, or over
 the loader when it has not.
+
+The translation block and the cached badge are outside the stagger: they appear
+when their data exists, not on the entrance timeline.
+
+## Translation reveal
+
+The translation arrives after the original is already on screen, so its entrance
+must not disturb what is being read.
+
+| Property | Value |
+|---|---|
+| Duration | `MotionTokens.fade` — 250 ms (resolved through `context.motionDuration`) |
+| Curve | `MotionCurves.enter` (`easeOutCubic`) growing in, `MotionCurves.exit` (`easeInCubic`) when a language switch removes the old block |
+| Layout | `AnimatedSize` with `alignment: Alignment.topCenter` — the block grows downward under the original |
+| Content | `AnimatedSwitcher` keyed by `translation-<quoteId>-<language>`, so a language change crossfades rather than mutating text in place |
+| Reserved space | none. Nothing is measured or padded in advance; the scroll view simply gets taller |
+| Phase 1 | unaffected. The quote text and author stagger over already-resolved data; translation resolution starts only after phase 1 renders |
+
+No token was added for this: 250 ms is the existing `fade`, chosen because the
+translation is a small content addition, not a new screen. `AnimatedSize` and
+`AnimatedSwitcher` are Flutter primitives (D7). Nothing about the fetch timing
+changed — the translation request is issued after the original renders, never
+before, and never gated by an animation.
+
+The CLI has no reveal: the whole block is printed once, translation included if
+it was resolved or cached within the command's timeout.
 
 ## Reduced motion
 
@@ -66,6 +93,7 @@ collapse applies to both flags where noted.
 | Route transitions | Transition duration forced to `Duration.zero`; `transitionsBuilder` returns the child directly |
 | Mood card press | `motionDuration` returns zero → instant scale, no visible press animation |
 | Content swap / icon swap | `AnimatedSwitcher` duration zero |
+| Translation reveal | `motionDuration` returns zero → the block appears instantly in its final size; it is still shown, never suppressed |
 | `StaggerReveal` | Controller jumps to `1` (also on first build when `animate == false`); children render in place |
 | `MoodLoop` | Animation controller is disposed and never created; a static frame is painted; `pumpAndSettle` no longer hangs |
 | Copy confirmation | Text/tooltip state still changes; the 1600 ms reset is unchanged (it is feedback, not decoration) |

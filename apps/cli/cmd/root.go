@@ -14,6 +14,7 @@ import (
 	"github.com/m2code/whatever/apps/cli/internal/config"
 	"github.com/m2code/whatever/apps/cli/internal/provider"
 	"github.com/m2code/whatever/apps/cli/internal/service"
+	"github.com/m2code/whatever/apps/cli/internal/translation"
 	"github.com/m2code/whatever/apps/cli/internal/ui"
 )
 
@@ -94,7 +95,10 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(errw, "whatever: no API key. Run `whatever config set-key <KEY>` or set WHATEVER_API_KEY.")
 	}
 
-	svc := service.New(provider.New(cfg.APIKey, "whatever-cli/"+Version), store)
+	// Translation is always wired so cached translations render without a key;
+	// a missing key only skips the network request.
+	svc := service.New(provider.New(cfg.APIKey, "whatever-cli/"+Version), store).
+		WithTranslation(translation.New(), cfg.AzureKey, cfg.AzureRegion, cfg.TargetLanguage)
 
 	ctx, cancel := context.WithTimeout(context.Background(), flagTimeout)
 	defer cancel()
@@ -124,9 +128,10 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 	}
 
 	if err := ui.Render(out, res.Quote, ui.Options{
-		Color: colorAllowed(),
-		ASCII: termIsDumb() || flagPlain,
-		Width: terminalWidth(),
+		Color:       colorAllowed(),
+		ASCII:       termIsDumb() || flagPlain,
+		Width:       terminalWidth(),
+		Translation: res.Translation,
 	}); err != nil {
 		fmt.Fprintln(errw, "whatever:", err)
 		return &exitError{code: 1}

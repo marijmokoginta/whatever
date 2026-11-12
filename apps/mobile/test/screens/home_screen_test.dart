@@ -6,7 +6,7 @@ import 'package:whatever/app/theme/colors.dart';
 import 'package:whatever/core/design_system/mood_card.dart';
 import 'package:whatever/core/design_system/mood_loop.dart';
 import 'package:whatever/core/network/ninjas_client.dart';
-import 'package:whatever/core/storage/api_key_store.dart';
+import 'package:whatever/core/storage/credential_store.dart';
 import 'package:whatever/features/mood/domain/mood_preset.dart';
 import 'package:whatever/features/quote/application/quote_providers.dart';
 import 'package:whatever/features/quote/data/quote_cache.dart';
@@ -26,15 +26,19 @@ class _FailingClient implements QuoteSourceClient {
 }
 
 Widget buildApp({
-  ApiKeyStore? keyStore,
+  CredentialStore? credentials,
   QuoteCache? cache,
   QuoteSourceClient? client,
 }) {
   return ProviderScope(
     overrides: [
-      apiKeyStoreProvider.overrideWithValue(keyStore ?? InMemoryKeyStore()),
+      credentialStoreProvider.overrideWithValue(
+        credentials ?? InMemoryCredentialStore(),
+      ),
       quoteCacheProvider.overrideWithValue(cache ?? InMemoryQuoteCache()),
       quoteClientProvider.overrideWithValue(client ?? _FailingClient()),
+      translationCacheProvider.overrideWithValue(InMemoryTranslationCache()),
+      translationClientProvider.overrideWithValue(FakeTranslationClient()),
     ],
     child: const WhateverApp(),
   );
@@ -72,7 +76,10 @@ void main() {
     ]);
 
     await tester.pumpWidget(
-      buildApp(keyStore: InMemoryKeyStore('api-key'), cache: cache),
+      buildApp(
+        credentials: InMemoryCredentialStore(apiKey: 'api-key'),
+        cache: cache,
+      ),
     );
 
     await tester.tap(find.text('FUCK'));

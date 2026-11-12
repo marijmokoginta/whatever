@@ -1,10 +1,13 @@
 import 'package:sqflite/sqflite.dart';
 
-/// Owns the on-device SQLite connection. Schema is fixed by CONTRACTS §7.
+/// Owns the on-device SQLite connection. Schema is fixed by CONTRACTS §7 and
+/// §10 (`quote_translations` since schema version 2).
 class AppDatabase {
   AppDatabase({DatabaseFactory? factory, String? path})
       : _factory = factory,
         _path = path;
+
+  static const int schemaVersion = 2;
 
   final DatabaseFactory? _factory;
   final String? _path;
@@ -23,7 +26,11 @@ class AppDatabase {
     final path = _path ?? '${await factory.getDatabasesPath()}/whatever.db';
     final database = await factory.openDatabase(
       path,
-      options: OpenDatabaseOptions(version: 1, onCreate: _createSchema),
+      options: OpenDatabaseOptions(
+        version: schemaVersion,
+        onCreate: _createSchema,
+        onUpgrade: _upgradeSchema,
+      ),
     );
     _database = database;
     return database;
@@ -57,6 +64,37 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_quotes_last_seen_at '
       'ON quotes(last_seen_at)',
+    );
+    await _createTranslationsSchema(db);
+  }
+
+  /// v1 databases keep their quotes; the translation table and its unique
+  /// index are additive (CONTRACTS §10).
+  static Future<void> _upgradeSchema(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    if (oldVersion < 2) {
+      await _createTranslationsSchema(db);
+    }
+  }
+
+  static Future<void> _createTranslationsSchema(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS quote_translations (
+        id                 TEXT PRIMARY KEY,
+        quote_id           TEXT NOT NULL,
+        target_language    TEXT NOT NULL,
+        translated_content TEXT NOT NULL,
+        provider           TEXT NOT NULL,
+        translated_at      TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_translations_quote_language '
+      'ON quote_translations(quote_id, target_language)',
     );
   }
 }

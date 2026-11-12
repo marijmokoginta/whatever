@@ -13,6 +13,18 @@ import (
 func run(t *testing.T, env map[string]string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 
+	// Never touch the real OS keyring from tests.
+	defaults := map[string]string{
+		"WHATEVER_NO_KEYRING":           "1",
+		"WHATEVER_AZURE_KEY":            "",
+		"WHATEVER_AZURE_REGION":         "",
+		"WHATEVER_TRANSLATION_LANGUAGE": "",
+	}
+	for k, v := range defaults {
+		if _, ok := env[k]; !ok {
+			t.Setenv(k, v)
+		}
+	}
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
@@ -129,5 +141,82 @@ func TestVersionCommand(t *testing.T) {
 	}
 	if !strings.Contains(stdout, Version) {
 		t.Errorf("version output = %q", stdout)
+	}
+}
+
+func TestConfigAzureKeyRegionAndLanguage(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{"XDG_CONFIG_HOME": dir}
+
+	if code, _, stderr := run(t, env, "config", "set-azure-key", "azure-secret"); code != 0 {
+		t.Fatalf("set-azure-key exit = %d, stderr = %q", code, stderr)
+	}
+	if code, _, stderr := run(t, env, "config", "set-azure-region", "eastus"); code != 0 {
+		t.Fatalf("set-azure-region exit = %d, stderr = %q", code, stderr)
+	}
+	if code, _, stderr := run(t, env, "config", "set-language", "ja"); code != 0 {
+		t.Fatalf("set-language exit = %d, stderr = %q", code, stderr)
+	}
+
+	code, stdout, _ := run(t, env, "config", "show")
+	if code != 0 {
+		t.Fatalf("show exit = %d", code)
+	}
+	for _, want := range []string{"azure key: set (file)", "azure region: eastus", "translation language: ja"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("show missing %q: %q", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "azure-secret") {
+		t.Fatalf("show leaked the Azure key: %q", stdout)
+	}
+}
+
+func TestConfigShowEnvBackend(t *testing.T) {
+	env := map[string]string{
+		"XDG_CONFIG_HOME":    t.TempDir(),
+		"WHATEVER_API_KEY":   "env-ninjas-secret",
+		"WHATEVER_AZURE_KEY": "env-azure-secret",
+	}
+	code, stdout, _ := run(t, env, "config", "show")
+	if code != 0 {
+		t.Fatalf("show exit = %d", code)
+	}
+	if !strings.Contains(stdout, "api key: set (env)") || !strings.Contains(stdout, "azure key: set (env)") {
+		t.Errorf("backend not reported: %q", stdout)
+	}
+	if strings.Contains(stdout, "env-ninjas-secret") || strings.Contains(stdout, "env-azure-secret") {
+		t.Fatalf("show leaked a value: %q", stdout)
+	}
+}
+
+func TestConfigSetLanguageRejectsUnknown(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir()}
+	code, _, stderr := run(t, env, "config", "set-language", "xx")
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	if !strings.Contains(stderr, "unsupported language") || !strings.Contains(stderr, "zh-Hans") {
+		t.Errorf("missing available codes: %q", stderr)
+	}
+}
+
+func TestConfigShowNeverPrintsFileKeys(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{"XDG_CONFIG_HOME": dir}
+	if code, _, _ := run(t, env, "config", "set-key", "ninjas-secret"); code != 0 {
+		t.Fatal("set-key failed")
+	}
+	if code, _, _ := run(t, env, "config", "set-azure-key", "azure-secret"); code != 0 {
+		t.Fatal("set-azure-key failed")
+	}
+	_, stdout, _ := run(t, env, "config", "show")
+	for _, secret := range []string{"ninjas-secret", "azure-secret"} {
+		if strings.Contains(stdout, secret) {
+			t.Fatalf("show leaked %q: %q", secret, stdout)
+		}
+	}
+	if !strings.Contains(stdout, "api key: set (file)") {
+		t.Errorf("file backend not reported: %q", stdout)
 	}
 }

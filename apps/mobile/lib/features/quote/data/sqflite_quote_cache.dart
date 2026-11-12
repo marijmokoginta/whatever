@@ -13,7 +13,7 @@ class SqfliteQuoteCache implements QuoteCache {
   final AppDatabase _database;
 
   @override
-  Future<void> save(Quote quote) async {
+  Future<String> save(Quote quote) async {
     final db = await _database.open();
     final now = DateTime.now().toUtc().toIso8601String();
     final hash = quoteContentHash(quote.content);
@@ -31,19 +31,30 @@ class SqfliteQuoteCache implements QuoteCache {
       where: 'content_hash = ?',
       whereArgs: <Object?>[hash],
     );
-    if (updated > 0) return;
+    if (updated == 0) {
+      await db.insert(
+        'quotes',
+        <String, Object?>{
+          'id': quote.id,
+          ...values,
+          'content_hash': hash,
+          'source': quote.source.value,
+          'fetched_at': quote.fetchedAt.toUtc().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
 
-    await db.insert(
+    // Read back the stored id: on a hash conflict the row keeps its original
+    // id, so the freshly generated one is already stale.
+    final rows = await db.query(
       'quotes',
-      <String, Object?>{
-        'id': quote.id,
-        ...values,
-        'content_hash': hash,
-        'source': quote.source.value,
-        'fetched_at': quote.fetchedAt.toUtc().toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
+      columns: <String>['id'],
+      where: 'content_hash = ?',
+      whereArgs: <Object?>[hash],
+      limit: 1,
     );
+    return rows.isEmpty ? quote.id : rows.first['id']! as String;
   }
 
   @override

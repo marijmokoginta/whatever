@@ -34,9 +34,29 @@ class Quote {
 
   String get authorLabel => author.trim().isEmpty ? 'Unknown' : author.trim();
 
-  /// Copy/share act on quote text + author only (CONTRACTS §9).
-  String get shareText =>
-      author.trim().isEmpty ? '"$content"' : '"$content" — ${author.trim()}';
+  /// Copy/share include both versions when a translation is present
+  /// (CONTRACTS §9). No language tags, no source labels.
+  String shareText({String? translatedContent}) {
+    final parts = <String>['"$content"'];
+    if (author.trim().isNotEmpty) parts.add('— ${author.trim()}');
+    final translation = translatedContent?.trim();
+    if (translation != null && translation.isNotEmpty) {
+      parts.add(translation);
+    }
+    return parts.join('\n\n');
+  }
+
+  /// The same quote re-keyed with the id the cache actually stored.
+  Quote withId(String value) => Quote(
+        id: value,
+        content: content,
+        author: author,
+        work: work,
+        categories: categories,
+        source: source,
+        fetchedAt: fetchedAt,
+        lastSeenAt: lastSeenAt,
+      );
 
   Quote asCached() => Quote(
         id: id,

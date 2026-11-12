@@ -30,14 +30,14 @@ void main() {
   });
 
   test('dedupes by content_hash and refreshes instead of inserting', () async {
-    await cache.save(
+    final firstId = await cache.save(
       testQuote(
         id: 'first',
         content: 'Hello  World',
         categories: <String>['love', 'life'],
       ),
     );
-    await cache.save(
+    final secondId = await cache.save(
       testQuote(
         id: 'second',
         content: 'hello world',
@@ -50,6 +50,10 @@ void main() {
     expect(rows, hasLength(1));
     expect(rows.single['content'], 'hello world');
     expect(rows.single['last_seen_at'], isNotNull);
+    // The stored row keeps its original id; both saves report it so
+    // translations attach to the live row (CONTRACTS §10).
+    expect(firstId, 'first');
+    expect(secondId, 'first');
   });
 
   test('mood lookup matches the comma-wrapped category list', () async {

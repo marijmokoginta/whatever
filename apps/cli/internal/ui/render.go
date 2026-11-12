@@ -12,18 +12,22 @@ import (
 
 // Options controls presentation. Color off means no ANSI at all.
 type Options struct {
-	Color bool
-	ASCII bool // TERM=dumb: use ASCII hyphen instead of an em dash
-	Width int  // terminal width; 0 means 80
+	Color       bool
+	ASCII       bool // TERM=dumb: use ASCII hyphen instead of an em dash
+	Width       int  // terminal width; 0 means 80
+	Translation *domain.Translation
 }
 
 var (
-	authorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
-	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	authorStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
+	separatorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	translationStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Italic(true)
+	cachedStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 )
 
-// Render prints the compact quote block: wrapped text, right-aligned author,
-// dim category/source footer. Nothing is truncated.
+// Render prints the content-first quote block: wrapped original, right-aligned
+// author, then the translation below a hairline. Labels are never printed.
+// Nothing is truncated.
 func Render(w io.Writer, q domain.Quote, opt Options) error {
 	width := opt.Width
 	if width <= 0 {
@@ -32,6 +36,11 @@ func Render(w io.Writer, q domain.Quote, opt Options) error {
 	wrapWidth := min(80, width-4)
 	if wrapWidth < 20 {
 		wrapWidth = 20
+	}
+
+	dash := "—"
+	if opt.ASCII {
+		dash = "-"
 	}
 
 	textWidth := wrapWidth - 2 // room for the surrounding quotes
@@ -49,10 +58,6 @@ func Render(w io.Writer, q domain.Quote, opt Options) error {
 	}
 
 	if author := strings.TrimSpace(q.Author); author != "" {
-		dash := "—"
-		if opt.ASCII {
-			dash = "-"
-		}
 		sig := dash + " " + author
 		pad := wrapWidth - lipgloss.Width(sig)
 		if pad < 0 {
@@ -63,21 +68,28 @@ func Render(w io.Writer, q domain.Quote, opt Options) error {
 		b.WriteString("\n")
 	}
 
-	sep := " · "
-	if opt.ASCII {
-		sep = " - "
+	if tr := opt.Translation; tr != nil && strings.TrimSpace(tr.Content) != "" {
+		b.WriteString("\n")
+		rule := strings.Repeat("─", wrapWidth)
+		if opt.ASCII {
+			rule = strings.Repeat("-", wrapWidth)
+		}
+		b.WriteString(colorize(rule, separatorStyle, opt.Color))
+		b.WriteString("\n")
+		for _, line := range wrap(tr.Content, wrapWidth) {
+			b.WriteString(colorize(line, translationStyle, opt.Color))
+			b.WriteString("\n")
+		}
 	}
-	parts := make([]string, 0, 2)
-	if len(q.Categories) > 0 {
-		parts = append(parts, "CATEGORY: "+strings.ToUpper(q.Categories[0]))
-	}
+
 	if q.Source == domain.SourceCache {
-		parts = append(parts, "SOURCE: CACHE")
-	} else {
-		parts = append(parts, "SOURCE: API NINJAS")
+		marker := "offline · cached"
+		if opt.ASCII {
+			marker = "offline - cached"
+		}
+		b.WriteString(colorize(marker, cachedStyle, opt.Color))
+		b.WriteString("\n")
 	}
-	b.WriteString(colorize(strings.Join(parts, sep), footerStyle, opt.Color))
-	b.WriteString("\n")
 
 	_, err := io.WriteString(w, b.String())
 	return err
