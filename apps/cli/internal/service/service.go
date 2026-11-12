@@ -48,6 +48,15 @@ func New(p Provider, store *cache.Store) *Service {
 	}
 }
 
+// WithCategories restricts the random category to a mood pool (CONTRACTS §2).
+// An empty pool keeps the full registry.
+func (s *Service) WithCategories(categories []string) *Service {
+	if len(categories) > 0 {
+		s.category = func() string { return quote.RandomFrom(categories) }
+	}
+	return s
+}
+
 // WithTranslation enables translation resolution for this service.
 func (s *Service) WithTranslation(t Translator, key, region, language string) *Service {
 	s.translator = t

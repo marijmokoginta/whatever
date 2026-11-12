@@ -2,15 +2,31 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/m2code/whatever/apps/cli/internal/cache"
+	"github.com/m2code/whatever/apps/cli/internal/domain"
+	"github.com/m2code/whatever/apps/cli/internal/mood"
+	"github.com/m2code/whatever/apps/cli/internal/service"
 )
 
 // run executes the CLI in-process with isolated config and output buffers.
 func run(t *testing.T, env map[string]string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	return runWith(t, env, nil, args...)
+}
+
+// runWith is run plus a hook that can override the terminal/mood/provider seams
+// after the non-interactive defaults are installed.
+func runWith(t *testing.T, env map[string]string, setup func(), args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 
 	// Never touch the real OS keyring from tests.
@@ -30,6 +46,24 @@ func run(t *testing.T, env map[string]string, args ...string) (code int, stdout,
 	}
 	flagOffline, flagPlain, flagNoSpinner = false, false, false
 	flagDB, flagTimeout = "", 8*time.Second
+
+	// Tests never see a TTY, a real selector or the real API.
+	prevStdin, prevStdout, prevStderr := stdinIsTTY, stdoutIsTTY, stderrIsTTY
+	prevSelect, prevProvider := selectMood, newProvider
+	t.Cleanup(func() {
+		stdinIsTTY, stdoutIsTTY, stderrIsTTY = prevStdin, prevStdout, prevStderr
+		selectMood, newProvider = prevSelect, prevProvider
+	})
+	stdinIsTTY = func() bool { return false }
+	stdoutIsTTY = func() bool { return false }
+	stderrIsTTY = func() bool { return false }
+	selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+		t.Error("selector started without a forced seam")
+		return mood.Mood{}, false, nil
+	}
+	if setup != nil {
+		setup()
+	}
 
 	var out, errBuf bytes.Buffer
 	rootCmd.SetOut(&out)
@@ -218,5 +252,175 @@ func TestConfigShowNeverPrintsFileKeys(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "api key: set (file)") {
 		t.Errorf("file backend not reported: %q", stdout)
+	}
+}
+
+func seedDB(t *testing.T, path, content string) {
+	t.Helper()
+	store, err := cache.Open(path)
+	if err != nil {
+		t.Fatalf("cache.Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	if _, err := store.Save(context.Background(), domain.Quote{
+		ID:         domain.NewID(),
+		Content:    content,
+		Author:     "Author",
+		Categories: []string{"life"},
+		Source:     domain.SourceAPINinjas,
+		FetchedAt:  now,
+		LastSeenAt: now,
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+}
+
+// A piped/--plain run must be padding-free, ANSI-free and never prompt.
+func TestPlainRunIsQuietAndUnpadded(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": ""}
+	db := filepath.Join(t.TempDir(), "x.db")
+	seedDB(t, db, "Be kind.")
+
+	code, stdout, _ := run(t, env, "--plain", "--offline", "--db", db)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if strings.Contains(stdout, "\x1b") {
+		t.Fatalf("plain output contains ESC bytes: %q", stdout)
+	}
+	if !strings.HasPrefix(stdout, `"Be kind."`) {
+		t.Errorf("plain output is padded: %q", stdout)
+	}
+	if !strings.Contains(stdout, "offline - cached") {
+		t.Errorf("missing cached marker: %q", stdout)
+	}
+}
+
+func TestPlainSkipsSelectorEvenOnTTY(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": ""}
+	db := filepath.Join(t.TempDir(), "x.db")
+	seedDB(t, db, "Be kind.")
+
+	var called bool
+	code, _, _ := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			called = true
+			return mood.GuessWhat, true, nil
+		}
+	}, "--plain", "--offline", "--db", db)
+
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if called {
+		t.Error("--plain started the mood selector")
+	}
+}
+
+// Only both TTYs make the selector usable; a redirected side must not prompt.
+func TestSelectorNeedsBothTTYs(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": ""}
+	db := filepath.Join(t.TempDir(), "x.db")
+	seedDB(t, db, "Be kind.")
+
+	code, stdout, _ := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true } // stdout stays false
+	}, "--offline", "--db", db)
+
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(stdout, "Be kind.") {
+		t.Errorf("missing quote: %q", stdout)
+	}
+}
+
+func TestSelectorQuitPrintsNothingAndExitsZero(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": ""}
+	db := filepath.Join(t.TempDir(), "x.db")
+	seedDB(t, db, "Be kind.")
+
+	var called bool
+	code, stdout, stderr := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			called = true
+			return mood.Mood{}, false, nil // Esc / Ctrl+C
+		}
+	}, "--offline", "--db", db)
+
+	if !called {
+		t.Fatal("selector was not started on a TTY")
+	}
+	if code != 0 {
+		t.Errorf("quit exit = %d, want 0", code)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("quit printed: stdout %q stderr %q", stdout, stderr)
+	}
+}
+
+func TestSelectorErrorFallsBackToDefaultMood(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": ""}
+	db := filepath.Join(t.TempDir(), "x.db")
+	seedDB(t, db, "Be kind.")
+
+	code, stdout, stderr := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			return mood.Mood{}, false, errors.New("boom")
+		}
+	}, "--offline", "--db", db)
+
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(stdout, "Be kind.") {
+		t.Errorf("selector failure blocked the quote: %q", stdout)
+	}
+	if !strings.Contains(stderr, "mood selector") {
+		t.Errorf("selector error not reported: %q", stderr)
+	}
+}
+
+type recordingProvider struct{ asked []string }
+
+func (p *recordingProvider) Fetch(_ context.Context, category string) (domain.Quote, error) {
+	p.asked = append(p.asked, category)
+	return domain.Quote{Content: "Fresh from the network", Author: "Net"}, nil
+}
+
+// The chosen mood's pool is what the service asks the provider for.
+func TestSelectedMoodPoolReachesProvider(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": "sk-test"}
+	db := filepath.Join(t.TempDir(), "x.db")
+
+	rec := &recordingProvider{}
+	code, stdout, stderr := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			return mood.ThankGod, true, nil
+		}
+		newProvider = func(string, string) service.Provider { return rec }
+	}, "--db", db)
+
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr)
+	}
+	if len(rec.asked) != 1 {
+		t.Fatalf("provider asked %d times: %v", len(rec.asked), rec.asked)
+	}
+	if !slices.Contains(mood.ThankGod.Categories, rec.asked[0]) {
+		t.Errorf("asked for %q, outside the thank_god pool", rec.asked[0])
+	}
+	if !strings.Contains(stdout, "Fresh from the network") {
+		t.Errorf("quote not rendered: %q", stdout)
 	}
 }

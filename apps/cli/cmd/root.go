@@ -12,6 +12,7 @@ import (
 
 	"github.com/m2code/whatever/apps/cli/internal/cache"
 	"github.com/m2code/whatever/apps/cli/internal/config"
+	"github.com/m2code/whatever/apps/cli/internal/mood"
 	"github.com/m2code/whatever/apps/cli/internal/provider"
 	"github.com/m2code/whatever/apps/cli/internal/service"
 	"github.com/m2code/whatever/apps/cli/internal/translation"
@@ -27,6 +28,20 @@ var (
 	flagNoSpinner bool
 	flagDB        string
 	flagTimeout   time.Duration
+)
+
+// Terminal seams. cmd is the only place that decides TTY-ness; tests override
+// these so they never read os.Stdin or start a real tea program.
+var (
+	stdinIsTTY  = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+	stdoutIsTTY = func() bool { return term.IsTerminal(int(os.Stdout.Fd())) }
+	stderrIsTTY = func() bool { return term.IsTerminal(int(os.Stderr.Fd())) }
+
+	selectMood = mood.RunSelector
+
+	newProvider = func(key, userAgent string) service.Provider {
+		return provider.New(key, userAgent)
+	}
 )
 
 var rootCmd = &cobra.Command{
@@ -69,6 +84,28 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	errw := cmd.ErrOrStderr()
 
+	// The mood picker runs before anything is printed so a quit leaves a clean
+	// screen, and only on a usable TTY: pipes never wait for input.
+	inset := ui.Inset{}
+	if layoutAllowed() {
+		inset = ui.InsetFor(terminalWidth(), terminalHeight())
+	}
+
+	selected := mood.Default
+	if interactiveTTY() {
+		m, ok, err := selectMood(os.Stdin, os.Stdout, colorAllowed(), inset.Top, inset.Left)
+		switch {
+		case err != nil:
+			// A broken picker must not block the quote: warn and keep the default.
+			fmt.Fprintln(errw, "whatever: mood selector:", err)
+		case !ok:
+			return nil
+		default:
+			selected = m
+		}
+	}
+	theme := mood.ThemeFor(selected.ID)
+
 	cfg, cfgErr := config.Load()
 	if cfgErr != nil {
 		fmt.Fprintln(errw, "whatever: config:", cfgErr)
@@ -97,7 +134,8 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 
 	// Translation is always wired so cached translations render without a key;
 	// a missing key only skips the network request.
-	svc := service.New(provider.New(cfg.APIKey, "whatever-cli/"+Version), store).
+	svc := service.New(newProvider(cfg.APIKey, "whatever-cli/"+Version), store).
+		WithCategories(selected.Categories).
 		WithTranslation(translation.New(), cfg.AzureKey, cfg.AzureRegion, cfg.TargetLanguage)
 
 	ctx, cancel := context.WithTimeout(context.Background(), flagTimeout)
@@ -106,7 +144,7 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 	// Only animate when the request will actually hit the network.
 	stop := func() {}
 	if !noKey && !flagOffline && spinnerAllowed() {
-		stop = ui.StartSpinner(errw, "Finding the words you might need...")
+		stop = ui.StartLoading(errw, selected.LoadingCopy, theme.Accent)
 	}
 	res, err := svc.Next(ctx, flagOffline || noKey)
 	stop()
@@ -131,6 +169,8 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 		Color:       colorAllowed(),
 		ASCII:       termIsDumb() || flagPlain,
 		Width:       terminalWidth(),
+		Inset:       inset,
+		Theme:       theme,
 		Translation: res.Translation,
 	}); err != nil {
 		fmt.Fprintln(errw, "whatever:", err)
@@ -145,12 +185,22 @@ func ansiAllowed() bool {
 	return !termIsDumb() && os.Getenv("NO_COLOR") == ""
 }
 
+// interactiveTTY is true only when the mood picker can run and be seen.
+func interactiveTTY() bool {
+	return !flagPlain && !termIsDumb() && stdinIsTTY() && stdoutIsTTY()
+}
+
 func colorAllowed() bool {
-	return ansiAllowed() && !flagPlain && term.IsTerminal(int(os.Stdout.Fd()))
+	return ansiAllowed() && !flagPlain && stdoutIsTTY()
+}
+
+// layoutAllowed turns the inset on only for a real terminal.
+func layoutAllowed() bool {
+	return !flagPlain && !termIsDumb() && stdoutIsTTY()
 }
 
 func spinnerAllowed() bool {
-	return ansiAllowed() && !flagPlain && !flagNoSpinner && term.IsTerminal(int(os.Stderr.Fd()))
+	return ansiAllowed() && !flagPlain && !flagNoSpinner && stderrIsTTY()
 }
 
 func terminalWidth() int {
@@ -158,4 +208,11 @@ func terminalWidth() int {
 		return w
 	}
 	return 80
+}
+
+func terminalHeight() int {
+	if _, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+		return h
+	}
+	return 0
 }

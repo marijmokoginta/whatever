@@ -89,18 +89,23 @@ Resolution rules, identical on both platforms:
 
 ## MoodPreset
 
-Mobile-only type. The CLI has no moods.
+Shared concept, implemented twice: `MoodPreset` (Dart) and `mood.Mood` (Go).
+Ids, labels, descriptions, loading copy and category pools are identical
+([CONTRACTS.md](CONTRACTS.md) §2). The mood never leaves the client: the API
+still receives a single category tag.
 
 | Field | Type | Notes |
 |---|---|---|
 | `id` | string | `fuck`, `thank_god`, `guess_what`. Stable; used for palette lookup and routing. |
 | `label` | string | Uppercase display label. |
-| `description` | string | One line under the label on the home card. |
+| `description` | string | One line under the label on the home card and in the CLI selector. |
 | `loadingCopy` | string | Shown while the first fetch for that mood is in flight. |
 | `categories` | string[] | Pool used to pick the single category sent per request. |
 
 `MoodPreset` equality is by `id` only (`operator ==`, `hashCode`), so route
-arguments compare predictably.
+arguments compare predictably. The CLI adds only `mood.Default = guess_what`
+(used when there is no usable TTY) and a per-mood accent (`mood.ThemeFor`).
+The selector order is fixed: `fuck`, `thank_god`, `guess_what`.
 
 | id | label | description | loadingCopy |
 |---|---|---|---|
@@ -146,8 +151,12 @@ Rules that follow from the registry:
 - `categories` uses AND semantics upstream, so a request carries **one** tag
   picked at random from the active pool.
 - `guess_what` reuses the full registry; it is not a curated subset.
-- The CLI picks one tag at random from the full registry and sends it as
-  `categories=<tag>`.
+- The CLI picks one tag at random from the active mood's pool (the full
+  registry for `guess_what`) and sends it as `categories=<tag>`.
+- The mood shapes the outgoing request and the presentation only. The cache
+  fallback is unfiltered (`Store.Random(ctx, nil)`), so a cached quote may come
+  from any pool; mobile additionally tries the mood pool first
+  ([api-integration.md](api-integration.md#fallback-order)).
 
 ## Normalization and cache identity
 

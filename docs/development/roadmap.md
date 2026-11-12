@@ -15,6 +15,7 @@ a local server or a fake adapter.
    `cd apps/cli && go build -o whatever . && ./whatever config set-key <KEY> && ./whatever config set-azure-key <AZURE_KEY> && ./whatever config set-azure-region <REGION> && ./whatever`
 3. Run it 5–10 times. Expect a different category each time, one quote per run,
    and a translation under the hairline. Confirm the original is always English.
+   Use the selector to pick a different mood each run.
 4. `./whatever config set-language ja` and re-run twice. The cached quote should
    show Japanese; a newly fetched quote should translate to Japanese.
 5. `./whatever --offline` → cached quote plus cached translation, no network.
@@ -36,6 +37,7 @@ together — do not patch one client only.
 |---|---|
 | Shared contract for domain, moods, cache, errors | done, `docs/architecture/CONTRACTS.md` |
 | Go CLI: fetch, cache, render, spinner, flags, config, exit codes | done |
+| Go CLI: inline mood selector (Bubble Tea v2), inset layout, per-mood accents | done |
 | Flutter Android app: home, quote, settings, cached badge, copy/share | done |
 | 20-category registry and three mood pools | done |
 | Normalization + SHA-256 cache identity | done |
@@ -67,6 +69,10 @@ Each item needs a decision before code; none is implied by the MVP.
 | Release signing config | Before any distribution. `build.gradle.kts` currently signs release with debug keys. |
 | Device test run on a low-end Android phone | Before calling the UI done on hardware, not just widget tests. |
 | CI: `go test`, `flutter analyze`, `flutter test` | First shared contribution or first regression. |
+| Remember the last CLI mood | Option only, not started. Would need a stored preference and a way to reset it; today every run starts on `fuck`. |
+| `--mood <id>` flag for scripts | Option only, not started. Non-TTY runs are fixed to `guess_what`; a flag would let cron/aliases choose a pool without a pty. Needs validation against the three ids and a decision on flag-vs-selector precedence. |
+| Layout for the selector hint under ~35 columns | Option only. The hint clips today; labels and descriptions do not. Shorten the hint or drop it when width is too small. |
+| Migrate the quote block from lipgloss v1 to v2 | Option only. Both majors coexist today (v2 is indirect via bubbles); a single styling library is tidier, not required. |
 | Search/filter in the language picker | Only if the registry grows well past 20 entries; a 20-row sheet does not need it. |
 | Translate-on-demand for a specific quote | Product decision; today translation follows the global language setting. |
 | Retry or backoff for translation | If real-world 429s become common; today a failure just means "no translation". |
@@ -85,7 +91,8 @@ Excluded by the MVP definition, not deferred:
 - Retries, background refresh, translation prefetch, scheduled notifications.
 - Translating UI copy; editing or correcting stored translations.
 - Auto language detection or OS-locale-driven language selection.
-- Mood selection or an interactive TUI in the CLI.
+- A general interactive TUI beyond the one-shot mood selector: no full-screen
+  mode, history, or navigation.
 - Feed, search, category browser, social sharing beyond the system share sheet.
 
 Related: [setup.md](setup.md), [../product/product-spec.md](../product/product-spec.md).

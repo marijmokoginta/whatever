@@ -89,7 +89,7 @@ WHATEVER_NO_KEYRING=1 ./whatever config set-key <KEY> # force the 0600 file
 
 ```bash
 ./whatever --offline                       # cache only: no API Ninjas, no Azure
-./whatever --plain                         # no color, ASCII punctuation
+./whatever --plain                         # no color, ASCII punctuation, no inset, no selector
 ./whatever --no-spinner
 ./whatever --db /tmp/test.db               # alternate cache
 ./whatever --timeout 5s                    # whole-run budget, default 8s
@@ -99,9 +99,61 @@ WHATEVER_NO_KEYRING=1 ./whatever config set-key <KEY> # force the 0600 file
 `--offline` reads cached translations and prints them; it never calls Azure. The
 same is true when no API Ninjas key is configured: the run is treated as offline.
 
-Exit codes: `0` quote shown (fresh or cached), `1` provider failed and cache empty,
-`2` configuration error with nothing to show. A translation failure never changes
-the exit code.
+Exit codes: `0` quote shown (fresh or cached), or selector quit with Esc/Ctrl+C;
+`1` provider failed and cache empty; `2` configuration error with nothing to
+show. A translation failure never changes the exit code.
+
+### Mood selector
+
+`whatever` on a TTY shows an inline picker first:
+
+| Key | Effect |
+|---|---|
+| `↑` / `↓`, `k` / `j` | Move, wrapping at both ends |
+| `Enter` | Confirm that mood |
+| `Esc` / `Ctrl+C` | Quit, exit `0`, nothing printed |
+
+The selector is skipped and `guess_what` is used when stdin or stdout is not a
+TTY, or when `--plain` or `TERM=dumb` is set. It still appears with `--offline`
+and with no API key, because it runs before config is read.
+
+### CLI dependencies (Bubble Tea v2)
+
+| Module | Role |
+|---|---|
+| `charm.land/bubbletea/v2` v2.1.1 | Inline selector program |
+| `charm.land/bubbles/v2` v2.2.1 | `spinner.Dot` model |
+| `charm.land/lipgloss/v2` v2.0.5 (indirect) | Spinner view inside bubbles v2 |
+| `github.com/charmbracelet/lipgloss` v1.1.0 | Quote block, selector paint, loading line |
+
+v1 → v2 is not cosmetic. Bubble Tea v1 ran `lipgloss.HasDarkBackground()` in its
+package `init`, which sends OSC 11 and waits up to 5 s on terminals that never
+answer — Linux VT, a serial console, a plain `script` session. v2 removed that
+init. The rule that follows: never reintroduce v1 or call a background-colour
+query ourselves. All accents are explicit hex.
+
+Two lipgloss majors are expected: `go.mod` may show both, and `go mod tidy`
+keeps the v2 entry as `// indirect`.
+
+### Testing the interactive path without a GUI terminal
+
+The selector needs a real pty; a pipe is the non-TTY path by definition.
+
+```bash
+script -qec './whatever' /dev/null            # allocate a pty, adapt size with stty
+stty rows 24 cols 100 && script -qec './whatever' /dev/null
+
+expect -c 'spawn ./whatever
+           send "\033\[B"; send "\r"; expect eof'
+```
+
+`expect` is the clearest way to assert key handling: `send "\033\[B"` is ↓,
+`send "\r"` is Enter, `send "\033"` is Esc.
+
+Unit tests do not need a pty: `cmd/root.go` exposes `stdinIsTTY`, `stdoutIsTTY`,
+`stderrIsTTY` and `selectMood` as package variables, so tests swap them for
+fakes and pass a `strings.Reader`/`bytes.Buffer` to the selector. Only the real
+terminal behaviour (raw mode, CSI parsing, resize) needs a pty run by hand.
 
 Verify:
 
@@ -185,8 +237,15 @@ launcher masks only clip black.
 
 Quote path:
 
-- [ ] `whatever` prints a quote; spinner only on a TTY.
+- [ ] `whatever` shows the mood selector; `↑`/`↓` (and `j`/`k`) move and wrap; `Enter` prints a quote in that mood's accent.
+- [ ] `Esc` (or `Ctrl+C`) at the selector exits with code `0` and prints no quote (`echo $?`).
+- [ ] `whatever | cat` prints a quote with no prompt, no ANSI, exit `0`.
+- [ ] `TERM=dumb ./whatever` skips the selector and behaves like a pipe.
+- [ ] `whatever` prints a quote; spinner only on a TTY, and only when a request happens (`--offline`, no key → no spinner).
 - [ ] `whatever --plain | cat -v` has no ANSI escape sequences.
+- [ ] `whatever --plain` on a TTY emits zero ESC bytes (`script -qec './whatever --plain' /dev/null | grep -c $'\x1b'` → `0`).
+- [ ] A narrow terminal (20 columns) renders no line wider than 20 cells; the inset drops to 1 column under 40.
+- [ ] A short terminal (under 12 rows) drops the top/bottom inset to 1 row.
 - [ ] Disconnect network → `whatever` serves a cached quote marked `offline · cached`.
 - [ ] Android: each mood shows its own palette and loading copy.
 - [ ] Android: "Another" re-fetches in the same mood.
@@ -209,6 +268,12 @@ Translation path:
 
 ## Known limitations
 
+- The CLI selector hint line clips or wraps below roughly 35 columns. Labels and
+  descriptions stay readable; the hint is the first thing lost.
+- The selector and inset layout are covered by tests through TTY seams
+  (`stdinIsTTY` / `stdoutIsTTY` / `stderrIsTTY`, `selectMood`), not a real
+  terminal. Raw-mode input, CSI parsing and resize are verified by hand in a pty
+  (`script -qec`, `expect`).
 - Neither production API is exercised by automated tests. There is no key in CI;
   the quote and translation adapters are verified against a local server / fake
   adapter and the documented response shapes. A live-key smoke test is the first

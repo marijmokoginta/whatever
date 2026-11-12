@@ -134,11 +134,77 @@ Rules:
   line, translation (omitted when none). No language tags, no attribution of the
   translation.
 
-CLI mirrors the hierarchy in one column: wrapped original in quotes,
-right-aligned `— author`, blank line, a `─` rule the width of the text block,
-then the muted italic translation (when the terminal allows ANSI), then
-`offline · cached` if applicable. Under `--plain` or `TERM=dumb` the rule and
-dashes are ASCII and no ANSI is emitted; the structure is unchanged.
+## CLI result layout
+
+One reading column, same hierarchy as mobile, wrapped by a terminal inset.
+Implementation: `internal/ui/layout.go`, `internal/ui/render.go`,
+`internal/mood/mood.go`.
+
+| Property | Value |
+|---|---|
+| Top / bottom inset | 2 rows each; 1 row when the terminal is under 12 rows |
+| Left / right inset | 4 columns each; 2 under 60 columns; 1 under 40 columns |
+| Content width | `min(terminal width − left − right, 80)`, never below 1 |
+| Unknown size (`term.GetSize` fails) | 80 columns, default inset |
+| Not a TTY, `--plain`, `TERM=dumb` | inset `0`, no ANSI, `-` author dash and `-` rule |
+
+The 80-cell cap keeps long lines readable on wide terminals; the terminal minus
+padding cap is what stops a 20-column window from overflowing.
+
+### Mood accents
+
+Explicit hex, mid-tone, so the same value works without knowing the terminal
+background. Contrast is measured against pure white and pure black; every value
+is ≥ 3:1 on both, which is the large-text AA floor.
+
+| Mood | Accent | vs `#FFFFFF` | vs `#000000` | Colours |
+|---|---|---|---|---|
+| `fuck` | `#C26058` | 4.1:1 | 5.1:1 | selector highlight, `— author`, hairline rule, `offline · cached`, loading line |
+| `thank_god` | `#688C64` | 3.8:1 | 5.5:1 | same |
+| `guess_what` | `#6872D4` | 4.3:1 | 4.9:1 | same |
+
+Rules:
+
+- Body text keeps the terminal's own foreground. No background is painted and no
+  background is probed (see [architecture.md](../architecture/architecture.md#decisions), D18).
+- The accent is the only colour change between moods. Quote wrapping, the author
+  line, the hairline position and the cached marker are identical in all three.
+- Translation body stays at colour `245` italic in every mood; it is not
+  tinted by the accent.
+- These hexes are CLI-only. They are not the mobile palette accents
+  (`#D08A91`, `#47603F`, `#BCAAF2`), which sit on known backgrounds.
+
+### Selector anatomy
+
+```
+› FUCK
+   Life's being difficult.
+
+  THANK GOD
+   Something feels right.
+
+  GUESS WHAT
+   Surprise me.
+
+↑↓ move · enter pick · esc quit
+```
+
+| Element | Treatment |
+|---|---|
+| Highlighted marker | `›` in the mood accent, label bold and accent-coloured |
+| Unselected label | Two leading spaces, plain terminal foreground, no bold |
+| Description | Three leading spaces, colour `245` (dim), one line each |
+| Hint line | Colour `245`, exactly `↑↓ move · enter pick · esc quit` |
+| Spacing | Inset left applied to every row; inset top applied above the first label; one blank line between moods and one before the hint line |
+
+Order is always `fuck`, `thank_god`, `guess_what`; the cursor starts on `fuck`.
+Navigation wraps, so `↑` from the first row lands on the last. On quit the view
+is erased (empty view + `tea.Quit`), so no menu is left above the quote. Without
+colour (`NO_COLOR`, `--plain`) the text and marker are unchanged, only the ANSI
+styling is dropped.
+
+Known limit: below roughly 35 columns the hint line clips or wraps. Labels and
+descriptions are the part that must stay readable.
 
 ## Settings
 

@@ -31,8 +31,11 @@ Mood is a product concept; the API knows only categories.
 
 `guess_what` uses the full registry, not a curated subset.
 
-The CLI has no mood selection (MVP). It draws one category at random from `all`
-categories and sends that single tag, same request rule as every mood.
+The CLI selects a mood per run. On an interactive TTY it shows an inline Bubble Tea
+selector (↑/↓ to move, Enter to confirm, Esc/Ctrl+C to exit with code 0). Without a
+usable TTY (`whatever | cat`, redirect, `--plain`, `TERM=dumb`) it skips the selector,
+uses `guess_what`, and never waits for input. Either way the request rule is unchanged:
+one random category from the pool, sent as a single tag.
 
 ## 3. Category registry (verified against API Ninjas, 2026-11)
 
@@ -147,6 +150,19 @@ key; the field stays empty with a `Saved` hint.
 - No API call is delayed for animation. Original content renders before the
   translation resolves.
 - Translation failure changes nothing about the original quote; no error banner.
+
+CLI specifics:
+
+- Inset layout on a TTY: 2 rows above, 2 rows below, 4 columns left/right.
+  Padding shrinks with the terminal (1 column under 40 wide, 2 under 60; 1 row
+  under 12 high) and disappears when output is not a TTY so pipes stay clean.
+- One shared layout; three theme accents. Body text keeps the terminal's own
+  foreground (no background painting, no background-colour probing).
+  Accents: `fuck` burgundy/coral, `thank_god` sage, `guess_what` lavender-blue.
+  Accent drives the selector highlight, author line, hairline and cached marker.
+- Loading copy is the mood's own line from §2, shown with a Bubbles spinner.
+  Non-TTY output has no spinner, no ANSI, no padding.
+- Moods never change the quote block's structure — only accent and loading copy.
 
 ## 10. Translation domain
 

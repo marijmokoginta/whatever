@@ -17,7 +17,12 @@ var All = []string{
 
 // RandomCategory picks the single category sent per request (AND semantics).
 func RandomCategory() string {
-	return All[rand.IntN(len(All))]
+	return RandomFrom(All)
+}
+
+// RandomFrom picks one category from a non-empty pool, such as a mood's.
+func RandomFrom(pool []string) string {
+	return pool[rand.IntN(len(pool))]
 }
 
 // NormalizeCategories trims, lowercases, dedupes and sorts provider tags.

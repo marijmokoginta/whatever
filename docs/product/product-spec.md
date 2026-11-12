@@ -32,10 +32,29 @@ categories with its own palette, intent, and loading copy.
 Category pools are defined in [domain-model.md](../architecture/domain-model.md).
 `guess_what` uses the full registry, not a curated subset.
 
-The CLI has no mood selection in the MVP. It draws one category at random from
-the full registry and sends it as `categories=<tag>` (one tag per request, per
-the AND rule above). Its spinner copy is the `fuck` loading line, hard-coded in
-`cmd/root.go`.
+The CLI runs the same three moods. On an interactive terminal it shows an inline
+selector before anything is fetched: the three labels in fixed order, each with
+its description, plus one hint line. No numeric selection, no full-screen
+program.
+
+| Key | Result |
+|---|---|
+| `↑` / `↓` (or `k` / `j`) | Move the highlight. Wraps at both ends. |
+| `Enter` | Confirm the highlighted mood and fetch it. |
+| `Esc` / `Ctrl+C` | Quit before printing. Exit code `0`, no quote, no error. |
+| Any other key | Ignored. |
+
+When the output is not a usable TTY (`whatever | cat`, a redirect, `--plain`,
+`TERM=dumb`) the selector is skipped, `guess_what` is used, and nothing waits
+for input. Either way the request carries one random category from the chosen
+mood's pool — exactly one tag per request, because upstream `categories` uses
+AND semantics ([CONTRACTS.md](../architecture/CONTRACTS.md) §3) — and the
+loading line is that mood's own copy from the table above. `--offline` still
+shows the selector; it only skips the network.
+
+The mood changes the accent and the loading copy, never the quote block's
+structure. Details in
+[design-system.md](../design/design-system.md#cli-result-layout).
 
 ## Translation
 
@@ -97,7 +116,7 @@ In:
 | Capability | Mobile | CLI |
 |---|---|---|
 | Fetch one quote from API Ninjas | yes | yes |
-| Mood selection | 3 presets | no |
+| Mood selection | 3 presets | 3 presets, inline arrow-key selector on a TTY; `guess_what` otherwise |
 | "Another" / next quote | yes | re-run the command |
 | Copy (both versions when translated) | yes | no (stdout is copyable) |
 | Share sheet (both versions when translated) | yes | no |
@@ -120,7 +139,8 @@ completion of existing work:
 - Translation providers other than Azure; a provider abstraction layer.
 - Auto language detection or OS-locale-driven language selection.
 - Translating UI copy; editing or correcting a stored translation.
-- Mood selection or interactive TUI in the CLI.
+- A general interactive TUI beyond the one-shot mood selector: no full-screen
+  mode, no navigation, no history view.
 - iOS build (no `ios/` target exists).
 - CI pipeline and signed release builds.
 
@@ -130,7 +150,8 @@ completion of existing work:
 |---|---|---|
 | Shared behavior contract | done | [CONTRACTS.md](../architecture/CONTRACTS.md) |
 | Domain model + content hash | done | `apps/cli/internal/domain`, `lib/features/quote/domain` |
-| Mood presets + 20-category registry | done | `mood_preset.dart`, `category_registry.dart`, `internal/quote` |
+| Mood presets + 20-category registry | done | `mood_preset.dart`, `category_registry.dart`, `internal/quote`, `internal/mood` |
+| CLI mood selector, inset layout, mood accents | done | `internal/mood/selector.go`, `internal/ui/{layout,loading,render}.go`, selector/layout/loading tests |
 | API client + error taxonomy | done | `ninjas.go`, `ninjas_client.dart`, both test suites |
 | SQLite cache + dedupe + random pick | done | `sqlite.go`, `sqflite_quote_cache.dart` |
 | Azure Translator client + 6-kind failure taxonomy | done | `internal/translation`, `azure_translator_client.dart`, `azure_test.go`, `azure_translator_client_test.dart` |

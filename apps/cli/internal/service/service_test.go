@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/m2code/whatever/apps/cli/internal/cache"
 	"github.com/m2code/whatever/apps/cli/internal/domain"
+	"github.com/m2code/whatever/apps/cli/internal/mood"
+	"github.com/m2code/whatever/apps/cli/internal/quote"
 )
 
 type fakeProvider struct {
@@ -377,5 +380,47 @@ func TestRefetchedQuoteReusesTranslation(t *testing.T) {
 	}
 	if second.Translation == nil || second.Translation.Content != "Jadilah baik." {
 		t.Errorf("translation not reused: %+v", second.Translation)
+	}
+}
+
+// recordingProvider keeps every category it is asked for (mood parity seam).
+type recordingProvider struct {
+	asked []string
+	quote domain.Quote
+}
+
+func (p *recordingProvider) Fetch(_ context.Context, category string) (domain.Quote, error) {
+	p.asked = append(p.asked, category)
+	return p.quote, nil
+}
+
+func TestCategoriesStayInsideMoodPool(t *testing.T) {
+	store := newStore(t)
+	p := &recordingProvider{quote: domain.Quote{Content: "Be kind.", Author: "A"}}
+	svc := New(p, store).WithCategories(mood.Fuck.Categories)
+
+	const runs = 8
+	for i := 0; i < runs; i++ {
+		if _, err := svc.Next(context.Background(), false); err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+	}
+
+	for _, c := range p.asked {
+		if !slices.Contains(mood.Fuck.Categories, c) {
+			t.Fatalf("requested %q, outside the fuck pool %v", c, mood.Fuck.Categories)
+		}
+	}
+}
+
+func TestEmptyCategoriesKeepsFullRegistry(t *testing.T) {
+	p := &recordingProvider{quote: domain.Quote{Content: "Be kind."}}
+	svc := New(p, newStore(t)).WithCategories(nil)
+
+	if _, err := svc.Next(context.Background(), false); err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	if len(p.asked) != 1 || !slices.Contains(quote.All, p.asked[0]) {
+		t.Errorf("asked = %v, want one registry category", p.asked)
 	}
 }

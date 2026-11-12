@@ -12,12 +12,13 @@ projects/whatever/
     main.go              process entry: os.Exit(cmd.Execute())
     cmd/                 Cobra root, config + version subcommands, flags
     internal/domain/     Quote, Translation, normalization, content hash, UUID
+    internal/mood/       three presets (CONTRACTS §2), accent theme, inline selector
     internal/provider/   API Ninjas HTTP adapter + typed errors
     internal/translation/Azure Translator adapter + closed language registry
     internal/cache/      SQLite repository (quotes + quote_translations)
     internal/service/    fetch → store → cache fallback → translation resolve
     internal/quote/      category registry + normalization of tags
-    internal/ui/         quote renderer (original + translation) + braille spinner
+    internal/ui/         inset layout, loading line, quote renderer
     internal/config/     XDG paths, TOML, keyring credential resolution
   apps/mobile/           Flutter 3.38 / Dart ^3.10.4, Android target
     lib/app/             MaterialApp, router, theme, motion tokens
@@ -40,6 +41,7 @@ cmd ──► service ──► provider ──► (API Ninjas)
  │         ├────► cache ───────► (SQLite)
  │         ├────► domain
  │         └────► translation ─► (Azure Translator)
+ ├────► mood      (presets + inline selector)
  ├────► ui        (presentation only, no I/O decisions)
  └────► config    (paths + credentials; no network)
 ```
@@ -48,16 +50,57 @@ cmd ──► service ──► provider ──► (API Ninjas)
   always wires translation so a cached translation prints without any Azure key;
   a missing key only suppresses the request.
 - `service` decides network vs cache, then resolves the translation, and never
-  prints.
+  prints. `WithCategories` narrows its random pick to a mood pool; an empty pool
+  keeps the full registry.
 - `provider` and `translation` each map HTTP status to a typed kind; neither
   echoes response bodies.
 - `translation` also owns the closed language registry (`Languages`, `Valid`,
   `Default = "id"`, `Source = "en"`). No other package hard-codes a language.
 - `cache` owns SQL only; it has no knowledge of errors or UX.
-- `ui` is a pure renderer (`Render`) plus a spinner that owns a goroutine.
+- `mood` owns the three presets (ids, labels, descriptions, loading copy, pools)
+  and the accent theme, plus the inline selector. The selector is a pure
+  `tea.Model`: no I/O, no alternate screen, no terminal probing.
+- `ui` is a pure renderer (`Render`), the inset layout math (`InsetFor`,
+  `ContentWidth`), and the loading line. Only `StartLoading` owns a goroutine; it
+  is stopped synchronously before the quote prints.
 - `config` resolves credentials env → keyring → 0600 file and never returns a
   display string for a secret.
 - Packages are `internal/`; the CLI is not a library.
+
+### CLI selector lifecycle
+
+```
+runQuote
+  ├─ inset = InsetFor(w, h)                     only when stdout is a TTY, not --plain/dumb
+  ├─ interactiveTTY()?                          stdin && stdout TTY, not --plain/dumb
+  │    ├─ yes → mood.RunSelector(stdin, stdout, color, inset)
+  │    │         ├─ Enter      → selected mood
+  │    │         ├─ Esc/Ctrl+C → return nil    exit 0, nothing printed
+  │    │         └─ error      → warn stderr, keep mood.Default
+  │    └─ no  → selected = mood.Default (guess_what)
+  ├─ service.WithCategories(selected.Categories)
+  ├─ StartLoading(stderr, selected.LoadingCopy, accent)   only if a request will happen
+  ├─ svc.Next(ctx, offline)  →  stop()                    synchronous; clears the line
+  └─ ui.Render(stdout, ...)                               one print, nothing animated
+```
+
+The picker runs before config and cache, so a quit leaves a clean screen and a
+broken picker cannot block the quote. The order is always selector → loading →
+plain render; only one of the three touches the terminal at a time. Choice of
+Bubble Tea v2 and of an inline prompt over a flag is recorded in D17/D18 below.
+
+TTY decisions live in `cmd/root.go` as seams so tests never start a real tea
+program or read the real stdin:
+
+| Seam | Default | Gates |
+|---|---|---|
+| `stdinIsTTY` | `term.IsTerminal(os.Stdin)` | selector |
+| `stdoutIsTTY` | `term.IsTerminal(os.Stdout)` | selector, inset layout, colour, `terminalWidth`/`terminalHeight` |
+| `stderrIsTTY` | `term.IsTerminal(os.Stderr)` | loading line (written to stderr so `whatever > file` keeps a clean file) |
+| `selectMood` | `mood.RunSelector` | replaced wholesale in tests |
+
+`--plain` and `TERM=dumb` disable all three of colour, inset, and the selector;
+`NO_COLOR` disables colour and the spinner but not the selector or layout.
 
 ### Mobile (Flutter)
 
@@ -148,12 +191,21 @@ exactly one backend holds a secret. Full table in [CONTRACTS.md](CONTRACTS.md) �
 | Module | Why |
 |---|---|
 | `spf13/cobra` | Subcommands (`config set-key`, `config set-azure-key`, `config show`, `version`) and typed flags without hand-rolled parsing. |
-| `charmbracelet/lipgloss` | Display-width measurement and ANSI styling that can be fully disabled. |
-| _(`none` — spinner)_ | 8 braille frames on a 100 ms ticker. `bubbles` would drag in `bubbletea`, whose `init()` probes the terminal and stalled startup ~5 s on silent ptys. |
+| `github.com/charmbracelet/lipgloss` v1 | Display-width measurement and ANSI styling that can be fully disabled. Used by the renderer, the selector labels and the loading line. |
+| `charm.land/bubbletea/v2` | Inline mood selector: key handling and an in-place repaint without an alternate screen. v2 does no terminal query at package init. |
+| `charm.land/bubbles/v2` | `spinner.Dot` frames ticked by our own ticker. No second `tea.Program` is started. |
+| `charm.land/lipgloss/v2` (indirect) | Pulled in by `bubbles/v2` for the spinner's own view. Not imported by our code. |
+| `github.com/muesli/termenv` | Test-only: `lipgloss.SetColorProfile(termenv.TrueColor)` so accent assertions are stable. |
 | `modernc.org/sqlite` | Pure-Go SQLite: no cgo, single static binary. |
 | `pelletier/go-toml/v2` | Small, strict TOML parser for `config.toml`. |
 | `zalando/go-keyring` | OS Secret Service / Keychain / Credential Manager lookup, so the key need not sit in a file. Falls through on any error. |
-| `golang.org/x/term` | TTY detection and terminal width. |
+| `golang.org/x/term` | TTY detection and terminal width/height. |
+
+Two lipgloss majors coexist on purpose: v1 (`github.com/charmbracelet/lipgloss`)
+renders the quote block, selector and loading line, while v2
+(`charm.land/lipgloss/v2`) is only reachable through `bubbles/v2`'s spinner view.
+Different module paths, so both compile into one binary. Migrating the renderer
+to v2 is a separate change, not a requirement of this one.
 
 ### Dart (`apps/mobile/pubspec.yaml`)
 
@@ -179,7 +231,7 @@ exactly one backend holds a secret. Full table in [CONTRACTS.md](CONTRACTS.md) �
 | D5 | Terminal credentials: env > keyring > plain `config.toml` (0600) | A headless or session-less machine has no Secret Service, so the file must remain a fallback. Env still wins for one-off runs. |
 | D6 | No `go_router`; `onGenerateRoute` with three named routes | Three routes do not justify a routing package or its state model. |
 | D7 | Native animations only (`AnimatedScale`, `AnimatedSwitcher`, `AnimatedSize`, `PageRouteBuilder`, `CustomPainter`) | No animation dependency, no blurred layers, cheap on low-end Android. |
-| D8 | Hand-rolled spinner instead of the Charmbracelet stack | Only a loading indicator is needed. `bubbles`/`bubbletea` cost 6 transitive deps and a terminal-probe stall; the binary imports `lipgloss` only. |
+| D8 | Hand-rolled spinner instead of the Charmbracelet stack | Original MVP call: only a loading indicator was needed and `bubbletea` v1 stalled startup on silent ptys. **Superseded by D19** (Bubbles spinner) once the selector required Bubble Tea; the stall was a v1 defect, see D18. |
 | D9 | Cache write failure never blocks showing a quote | A readable quote beats a persistence guarantee; next fetch can retry the write. On mobile the same rule applies to a translation persist; on the CLI a failed translation write only costs that run's translation. |
 | D10 | Azure Translator only; no provider framework | One provider, one request shape, one error taxonomy. An interface with one implementation is deferred until a second provider actually exists. |
 | D11 | Translation is additive and never blocking | The original renders first from already-resolved data; translation resolution cannot delay, replace, or fail the quote. |
@@ -188,6 +240,9 @@ exactly one backend holds a secret. Full table in [CONTRACTS.md](CONTRACTS.md) �
 | D14 | `--offline` never calls Azure | Offline means no network, both upstreams. A cached translation still prints; a miss stays a miss. Same on mobile when there is no Azure key. |
 | D15 | Translation cache keyed by `(quote_id, target_language)`, UNIQUE | One row per quote per language; language switch is a lookup, not an overwrite. Upsert keeps `id` and `translated_at`. |
 | D16 | DB schema v1→v2 is additive: `quote_translations` + its unique index | Existing quotes survive untouched. Flutter does it in `onUpgrade` (`oldVersion < 2`); the CLI re-runs `CREATE ... IF NOT EXISTS` on every open, which is idempotent for old files. |
+| D17 | Inline `↑/↓ + Enter` selector instead of a `--mood` flag or numeric prompt | A per-run choice belongs on the run, not in remembered config; arrows beat typing a digit, and the picker is one small `tea.Model` with no alternate screen. Non-TTY keeps `guess_what`, so pipes and scripts never block. |
+| D18 | Bubble Tea **v2**, never v1; no background-colour query anywhere | v1 ran `lipgloss.HasDarkBackground()` in its package `init`, sending OSC 11 and waiting up to 5 s on terminals that never answer (Linux VT, serial console, plain `script`). v2 removed that init. All CLI accents are explicit hex and body text uses the terminal's own foreground, so nothing we call probes the background. Reintroducing v1 or a background query re-adds the stall. |
+| D19 | `bubbles/v2` spinner (Dot, 100 ms) instead of the local braille loop | Housekeeping: one animation loop removed from `internal/ui` now that Bubble Tea is a dependency anyway. The spinner is still driven by our ticker and stopped synchronously, so no second tea program and no animation gate. |
 
 Related: [domain-model.md](domain-model.md), [api-integration.md](api-integration.md),
 [database.md](database.md), [../design/design-system.md](../design/design-system.md).

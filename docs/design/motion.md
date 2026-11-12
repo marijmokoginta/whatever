@@ -2,7 +2,8 @@
 
 Motion is small, fast, and never decorative enough to delay reading. One token
 file is authoritative: `apps/mobile/lib/app/theme/motion.dart`. Widgets must not
-invent durations. The CLI has no motion contract beyond the loading spinner.
+invent durations. The CLI has no motion contract beyond the loading line and the
+selector's key-driven repaint.
 
 ## Tokens
 
@@ -116,11 +117,26 @@ Because the loader stops entirely, a widget test can assert the absence of an
 
 ## CLI
 
-- Spinner frames are a local braille set (`⣾⣽⣻⢿⡿⣟⣯⣷`) ticked every 100 ms in `internal/ui/spinner.go`
-  on a dedicated goroutine; the stop function is idempotent and synchronous.
-- Spinner appears only when stdout is a TTY, `NO_COLOR` is unset, `TERM` is not
-  `dumb`, and neither `--plain` nor `--no-spinner` is set.
-- It is started before the fetch and stopped the instant it returns; no redraw
-  work outlives the request.
+Two moving things, both optional: the loading line and the selector's key-driven
+repaint. Nothing else animates.
+
+- Loading uses `bubbles/v2` `spinner.Dot`: 8 braille frames
+  (`⣾ ⣽ ⣻ ⢿ ⡿ ⣟ ⣯ ⣷`), one per 100 ms (10 FPS), each written to stderr as
+  `\r\x1b[2K<frame> <copy>` (`internal/ui/loading.go`).
+- It is driven by a local `time.Ticker` and a plain goroutine, not a second
+  `tea.Program`. The interval is taken from the spinner model (`Spinner.FPS`)
+  with a 100 ms fallback.
+- `StartLoading` returns an idempotent `stop` (`sync.Once`): it closes the
+  ticker, waits for the writer goroutine to clear the line, and only then
+  returns. The quote is printed after `stop` returns, so the two never overlap
+  and content never waits on the animation.
+- It starts only when a network request will actually happen: no key, or
+  `--offline`, means no spinner.
+- No spinner when stderr is not a TTY, or `--plain`, `--no-spinner`, `NO_COLOR`,
+  `TERM=dumb`. A redirected stdout (`whatever > file`) still gets a spinner if
+  stderr is a TTY.
+- Selector: no transition, no alternate screen, no delay. Each keypress repaints
+  the block in place; `Enter`, `Esc` and `Ctrl+C` quit on the next frame. The
+  fetch starts only after the picker exits.
 
 Related: [design-system.md](design-system.md).

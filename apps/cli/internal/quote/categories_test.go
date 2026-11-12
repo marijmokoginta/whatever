@@ -30,6 +30,21 @@ func TestRandomCategoryInRegistry(t *testing.T) {
 	}
 }
 
+func TestRandomFromStaysInPool(t *testing.T) {
+	pool := []string{"love", "fear", "truth"}
+	seen := map[string]bool{}
+	for range 100 {
+		c := RandomFrom(pool)
+		if !slices.Contains(pool, c) {
+			t.Fatalf("RandomFrom returned %q, outside %v", c, pool)
+		}
+		seen[c] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("RandomFrom always returned %v", seen)
+	}
+}
+
 func TestNormalizeCategories(t *testing.T) {
 	got := NormalizeCategories([]string{" Life ", "LIFE", "", "freedom", "life"})
 	want := []string{"freedom", "life"}

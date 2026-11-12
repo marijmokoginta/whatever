@@ -149,7 +149,8 @@ strings are static and never include the key or the upstream body
 
 Exit codes (CLI): `0` success (fresh or cached), `1` provider failure with empty
 cache, `2` configuration error (no key or unreadable config) with empty cache.
-A cached quote always exits `0`, even when the provider failed.
+Quitting the mood selector with Esc/Ctrl+C is also `0`: it is a deliberate exit,
+not a failure. A cached quote always exits `0`, even when the provider failed.
 
 Mobile status mapping in `_mapError`: only 400 and 403 become `invalidKey`; 404,
 5xx, and Dio transport/timeout errors become `network`.
