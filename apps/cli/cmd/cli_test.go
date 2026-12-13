@@ -45,7 +45,7 @@ func runWith(t *testing.T, env map[string]string, setup func(), args ...string) 
 		t.Setenv(k, v)
 	}
 	flagOffline, flagPlain, flagNoSpinner = false, false, false
-	flagDB, flagTimeout = "", 8*time.Second
+	flagDB, flagTimeout, flagMood = "", 8*time.Second, ""
 
 	// Tests never see a TTY, a real selector or the real API.
 	prevStdin, prevStdout, prevStderr := stdinIsTTY, stdoutIsTTY, stderrIsTTY
@@ -422,5 +422,106 @@ func TestSelectedMoodPoolReachesProvider(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "Fresh from the network") {
 		t.Errorf("quote not rendered: %q", stdout)
+	}
+}
+
+// --mood preset skips the selector even on a TTY and drives the provider pool.
+func TestMoodFlagSkipsSelectorAndReachesProvider(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": "sk-test"}
+	db := filepath.Join(t.TempDir(), "x.db")
+
+	rec := &recordingProvider{}
+	var selectorCalled bool
+	code, stdout, stderr := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			selectorCalled = true
+			return mood.Fuck, true, nil
+		}
+		newProvider = func(string, string) service.Provider { return rec }
+	}, "--mood", "thank_god", "--db", db)
+
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr)
+	}
+	if selectorCalled {
+		t.Error("--mood started the mood selector")
+	}
+	if len(rec.asked) != 1 {
+		t.Fatalf("provider asked %d times: %v", len(rec.asked), rec.asked)
+	}
+	if !slices.Contains(mood.ThankGod.Categories, rec.asked[0]) {
+		t.Errorf("asked for %q, outside the thank_god pool", rec.asked[0])
+	}
+	if !strings.Contains(stdout, "Fresh from the network") {
+		t.Errorf("quote not rendered: %q", stdout)
+	}
+}
+
+// --mood composes with the scripted --plain --offline path.
+func TestMoodFlagWithPlainOfflineUsesPreset(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": ""}
+	db := filepath.Join(t.TempDir(), "x.db")
+	seedDB(t, db, "Be kind.")
+
+	var selectorCalled bool
+	code, stdout, stderr := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			selectorCalled = true
+			return mood.Mood{}, false, nil
+		}
+	}, "--mood", "thank_god", "--plain", "--offline", "--db", db)
+
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr)
+	}
+	if selectorCalled {
+		t.Error("--mood started the mood selector")
+	}
+	if !strings.Contains(stdout, "Be kind.") {
+		t.Errorf("quote not rendered: %q", stdout)
+	}
+}
+
+// An unknown --mood fails fast: no selector, no provider, no cache DB.
+func TestMoodFlagRejectsUnknownBeforeAnything(t *testing.T) {
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "WHATEVER_API_KEY": "sk-test"}
+	db := filepath.Join(t.TempDir(), "x.db")
+
+	rec := &recordingProvider{}
+	var selectorCalled, providerCalled bool
+	code, stdout, stderr := runWith(t, env, func() {
+		stdinIsTTY = func() bool { return true }
+		stdoutIsTTY = func() bool { return true }
+		selectMood = func(io.Reader, io.Writer, bool, int, int) (mood.Mood, bool, error) {
+			selectorCalled = true
+			return mood.ThankGod, true, nil
+		}
+		newProvider = func(string, string) service.Provider {
+			providerCalled = true
+			return rec
+		}
+	}, "--mood", "bogus", "--db", db)
+
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stderr %q)", code, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "unsupported mood") || !strings.Contains(stderr, `available: fuck, thank_god, guess_what`) {
+		t.Errorf("stderr missing actionable list: %q", stderr)
+	}
+	if selectorCalled {
+		t.Error("selector ran for an invalid mood")
+	}
+	if providerCalled || len(rec.asked) != 0 {
+		t.Errorf("provider invoked for an invalid mood: called=%v asked=%v", providerCalled, rec.asked)
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Errorf("cache DB touched for an invalid mood: stat err = %v", err)
 	}
 }

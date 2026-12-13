@@ -52,6 +52,33 @@ func TestMoodsMatchContract(t *testing.T) {
 	}
 }
 
+func TestByIDAndIDs(t *testing.T) {
+	for _, want := range All {
+		got, ok := ByID(want.ID)
+		if !ok || got.ID != want.ID {
+			t.Errorf("ByID(%q) = %+v, %v; want %q mood", want.ID, got, ok, want.ID)
+		}
+	}
+	for id, want := range map[string]string{
+		"  Thank_God ": "thank_god",
+		"GUESS_WHAT":   "guess_what",
+		"Fuck":         "fuck",
+	} {
+		got, ok := ByID(id)
+		if !ok || got.ID != want {
+			t.Errorf("ByID(%q) = %+v, %v; want %q mood", id, got, ok, want)
+		}
+	}
+	for _, id := range []string{"", "  ", "bogus"} {
+		if got, ok := ByID(id); ok {
+			t.Errorf("ByID(%q) = %+v, want not found", id, got)
+		}
+	}
+	if got, want := IDs(), []string{"fuck", "thank_god", "guess_what"}; !slices.Equal(got, want) {
+		t.Errorf("IDs() = %v, want %v", got, want)
+	}
+}
+
 func TestThemeForFallsBackToGuessWhat(t *testing.T) {
 	want := ThemeFor("guess_what").Accent
 	for _, id := range []string{"", "nope", "THANK_GOD"} {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,6 +29,7 @@ var (
 	flagNoSpinner bool
 	flagDB        string
 	flagTimeout   time.Duration
+	flagMood      string
 )
 
 // Terminal seams. cmd is the only place that decides TTY-ness; tests override
@@ -60,6 +62,7 @@ func init() {
 	f.BoolVar(&flagNoSpinner, "no-spinner", false, "hide the loading spinner")
 	f.StringVar(&flagDB, "db", "", "override the cache database path")
 	f.DurationVar(&flagTimeout, "timeout", 8*time.Second, "network timeout")
+	f.StringVar(&flagMood, "mood", "", "mood preset ("+strings.Join(mood.IDs(), ", ")+")")
 }
 
 // Execute runs the CLI and returns the process exit code.
@@ -92,7 +95,15 @@ func runQuote(cmd *cobra.Command, _ []string) error {
 	}
 
 	selected := mood.Default
-	if interactiveTTY() {
+	if id := strings.ToLower(strings.TrimSpace(flagMood)); id != "" {
+		m, ok := mood.ByID(id)
+		if !ok {
+			fmt.Fprintf(errw, "whatever: unsupported mood %q\navailable: %s\n",
+				id, strings.Join(mood.IDs(), ", "))
+			return &exitError{code: 2}
+		}
+		selected = m
+	} else if interactiveTTY() {
 		m, ok, err := selectMood(os.Stdin, os.Stdout, colorAllowed(), inset.Top, inset.Left)
 		switch {
 		case err != nil:

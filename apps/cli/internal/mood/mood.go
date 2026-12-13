@@ -2,7 +2,11 @@
 // presentation theme attached to each one. The API only knows categories.
 package mood
 
-import "github.com/m2code/whatever/apps/cli/internal/quote"
+import (
+	"strings"
+
+	"github.com/m2code/whatever/apps/cli/internal/quote"
+)
 
 // Mood mirrors the mobile MoodPreset. The CLI picks one per run.
 type Mood struct {
@@ -42,6 +46,26 @@ var (
 	All     = []Mood{Fuck, ThankGod, GuessWhat}
 	Default = GuessWhat
 )
+
+// ByID returns the mood with the given ID, ignoring case and padding.
+func ByID(id string) (Mood, bool) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	for _, m := range All {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return Mood{}, false
+}
+
+// IDs returns the mood IDs in selector order for user-facing help text.
+func IDs() []string {
+	ids := make([]string, 0, len(All))
+	for _, m := range All {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
 
 // Theme is the accent used for the selector highlight, author line, hairline
 // and cached marker. Explicit hex only: no adaptive colours, so nothing ever
